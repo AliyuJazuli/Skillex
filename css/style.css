@@ -12637,3 +12637,135 @@ body.dark .site-header .quick-nav__links:not(.quick-nav__menu) .quick-nav__link.
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+body:has(main.home-page),
+html.dark body:has(main.home-page),
+body.dark:has(main.home-page),
+:root[data-theme="dark"] body:has(main.home-page) {
+  background: var(--canvas);
+  background-image: none;
+}
+
+.home-page .hero {
+  background: var(--hero-surface);
+}
+
+.home-page .hero::before,
+.home-page .hero::after,
+.home-page .home-skill-grid::before {
+  display: none;
+}
+
+.home-page .hero h1,
+.home-page .hero h1 em {
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+  font-style: normal;
+}
+
+.home-page .hero-copy h1::first-line,
+.home-page .hero h1 em {
+  color: var(--ink);
+}
+
+.home-page .hero-search .btn {
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+  font-weight: 700;
+}
+
+.home-page .hero-card--exchange {
+  border-color: var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html.dark .home-page .hero-card--exchange,
+body.dark .home-page .hero-card--exchange,
+:root[data-theme="dark"] .home-page .hero-card--exchange {
+  border-color: var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.home-page .hero-card--exchange h2,
+.home-page .hero-card--exchange strong {
+  color: var(--ink);
+}
+
+.home-page .hero-card--exchange p,
+.home-page .hero-card--exchange .home-board-count {
+  color: var(--ink-2);
+}
+
+.home-page .hero-card--exchange .home-exchange-board {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+
+.home-page .hero-card--exchange .home-exchange-board > a,
+.home-page .hero-card--exchange .hero-preview__action {
+  color: var(--primary);
+}
+
+.home-page .home-skill-grid .skill-card:not(.skill-card--featured),
+.home-page .home-skill-grid .skill-card:not(.skill-card--featured):hover {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.home-page .home-skill-grid .skill-card--featured,
+.home-page .home-skill-grid .skill-card--featured:hover {
+  border: 1px solid color-mix(in srgb, var(--lime) 72%, var(--border));
+  background: var(--lime);
+  box-shadow: var(--shadow-pop);
+  color: #10251b;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.home-page .home-skill-grid .skill-card--featured h3,
+.home-page .home-skill-grid .skill-card--featured p,
+.home-page .home-skill-grid .skill-card--featured a {
+  color: #10251b;
+}
+
+html.dark .home-page .home-skill-grid .skill-card:not(.skill-card--featured),
+html.dark .home-page .home-skill-grid .skill-card:not(.skill-card--featured):hover,
+body.dark .home-page .home-skill-grid .skill-card:not(.skill-card--featured),
+body.dark .home-page .home-skill-grid .skill-card:not(.skill-card--featured):hover,
+:root[data-theme="dark"] .home-page .home-skill-grid .skill-card:not(.skill-card--featured),
+:root[data-theme="dark"] .home-page .home-skill-grid .skill-card:not(.skill-card--featured):hover {
+  border-color: var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+}
+
+html.dark .home-page .home-skill-grid .skill-card--featured,
+html.dark .home-page .home-skill-grid .skill-card--featured:hover,
+body.dark .home-page .home-skill-grid .skill-card--featured,
+body.dark .home-page .home-skill-grid .skill-card--featured:hover,
+:root[data-theme="dark"] .home-page .home-skill-grid .skill-card--featured,
+:root[data-theme="dark"] .home-page .home-skill-grid .skill-card--featured:hover {
+  border-color: color-mix(in srgb, var(--lime) 72%, var(--border));
+  background: var(--lime);
+  color: #10251b;
+}
+
+.home-page .cta-section .cta-box > .btn,
+.home-page .cta-section .cta-box > .btn:visited,
+.home-page .cta-section .cta-box > .btn:hover,
+.home-page .cta-section .cta-box > .btn:focus-visible {
+  background: #D99A3A;
+  color: #10251b;
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+  font-weight: 700;
+}

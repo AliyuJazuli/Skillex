@@ -1113,6 +1113,22 @@ test("invalid login credentials mark both fields and clear their invalid state",
   assert.match(app, /if \(!form\.checkValidity\(\)\) \{[\s\S]*?input\.validity\.typeMismatch/);
 });
 
+test("homepage visual hierarchy uses neutral course cards and readable actions", () => {
+  const root = path.join(__dirname, "..");
+  const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+
+  assert.match(home, /<main class="home-page">/);
+  assert.doesNotMatch(home, /A quieter way to grow/);
+  assert.match(styles, /\.home-page \.hero h1,\s*\.home-page \.hero h1 em\s*\{[^}]*font-style:\s*normal;/);
+  assert.match(styles, /\.home-page \.hero-search \.btn\s*\{[^}]*font-family:\s*"DM Sans"[^}]*font-weight:\s*700;/);
+  assert.match(styles, /\.home-page \.hero-card--exchange\s*\{[^}]*background:\s*var\(--surface-1\);[^}]*backdrop-filter:\s*none;/);
+  assert.match(styles, /html\.dark \.home-page \.hero-card--exchange,[\s\S]*?background:\s*var\(--surface-1\);[^}]*backdrop-filter:\s*none;/);
+  assert.match(styles, /\.home-page \.home-skill-grid \.skill-card:not\(\.skill-card--featured\),\s*\.home-page \.home-skill-grid \.skill-card:not\(\.skill-card--featured\):hover\s*\{[^}]*background:\s*var\(--surface-1\)/);
+  assert.match(styles, /\.home-page \.home-skill-grid \.skill-card--featured,\s*\.home-page \.home-skill-grid \.skill-card--featured:hover\s*\{[^}]*background:\s*var\(--lime\)/);
+  assert.match(styles, /\.home-page \.cta-section \.cta-box > \.btn,[\s\S]*?\{[^}]*background:\s*#D99A3A;[^}]*color:\s*#10251b;/);
+});
+
 test("page navigation keeps stylesheets active and shows page-specific skeletons", () => {
   const root = path.join(__dirname, "..");
   const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
