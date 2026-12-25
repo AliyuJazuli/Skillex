@@ -548,12 +548,14 @@
   }
 
   async function renderPage(html, target, sequence) {
+    pageSkeleton?.show(target.pathname);
     const nextDocument = new DOMParser().parseFromString(html, "text/html");
     const quickNavigation = document.querySelector(".quick-nav");
     const bodyNodes = [...nextDocument.body.childNodes].map((node) => node.cloneNode(true));
     document.title = nextDocument.title;
     document.documentElement.lang = nextDocument.documentElement.lang || "en";
     await replaceHead(nextDocument);
+    if (sequence !== navigationSequence) return;
     window.SkillexSettingsNavigation?.destroy();
     document.body.replaceChildren(...bodyNodes, pageSkeleton.element);
     document.body.classList.toggle("dark", document.documentElement.classList.contains("dark"));
@@ -567,6 +569,7 @@
     renderQuickNavigation();
     getPageMain()?.setAttribute("aria-busy", "true");
     await loadScripts(nextDocument);
+    if (sequence !== navigationSequence) return;
     if (!window.SkillexAppReady) throw new Error("Skillex did not report app readiness.");
     const initialized = await window.SkillexAppReady;
     if (sequence === navigationSequence) {
@@ -621,6 +624,7 @@
     } catch (error) {
       if (sequence === navigationSequence) {
         console.error("Skillex page navigation failed:", error);
+        pageSkeleton?.hide();
         const status = Number(error?.status) || 0;
         let message = "We couldn't load this page. Please try again.";
         if (navigator.onLine === false) {

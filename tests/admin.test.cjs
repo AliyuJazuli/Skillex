@@ -237,6 +237,81 @@ test("owner page list includes publication timestamps for draft status", async (
   });
 });
 
+test("owner dashboard lists private message reports and can update their review status", async () => {
+  await withEnvironment({
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
+    SUPABASE_PUBLISHABLE_KEY: "publishable-test",
+    ADMIN_EMAIL: "owner@example.com",
+    PUBLIC_SITE_URL: "https://skillex.example"
+  }, async () => {
+    const previousFetch = global.fetch;
+    const calls = [];
+    const reportId = "33333333-3333-4333-8333-333333333333";
+    global.fetch = async (url, options = {}) => {
+      const requestUrl = new URL(String(url));
+      calls.push({ requestUrl, options });
+      if (requestUrl.pathname.endsWith("/auth/v1/user")) {
+        return jsonResponse(200, {
+          id: ownerId,
+          email: "owner@example.com",
+          email_confirmed_at: "2026-01-01T00:00:00Z"
+        });
+      }
+      if (requestUrl.pathname === "/rest/v1/swap_message_reports" && options.method === "PATCH") {
+        return jsonResponse(200, [{ id: reportId, status: "resolved" }]);
+      }
+      if (requestUrl.pathname === "/rest/v1/swap_message_reports") {
+        return jsonResponse(200, [{
+          id: reportId,
+          reporter_id: ownerId,
+          reported_user_id: requestId,
+          swap_request_id: "44444444-4444-4444-8444-444444444444",
+          message_id: null,
+          reason: "harassment",
+          details: "Please review this exchange.",
+          reported_message_body: "An example message",
+          status: "new",
+          created_at: "2026-12-25T12:00:00Z"
+        }]);
+      }
+      if (requestUrl.pathname === "/rest/v1/profiles") {
+        return jsonResponse(200, [
+          { id: ownerId, display_name: "Reporter" },
+          { id: requestId, display_name: "Reported member" }
+        ]);
+      }
+      assert.fail(`unexpected request: ${requestUrl}`);
+    };
+    try {
+      const listed = await adminFunction.handler({
+        httpMethod: "GET",
+        headers: { authorization: "Bearer owner-token" },
+        queryStringParameters: { resource: "message-reports" }
+      });
+      assert.equal(listed.statusCode, 200);
+      const report = JSON.parse(listed.body).reports[0];
+      assert.equal(report.reporter_name, "Reporter");
+      assert.equal(report.reported_name, "Reported member");
+      assert.equal(report.reported_message_body, "An example message");
+      assert.equal(calls[1].requestUrl.searchParams.get("select"),
+        "id,reporter_id,reported_user_id,swap_request_id,message_id,reason,details,reported_message_body,status,created_at,updated_at");
+
+      const updated = await adminFunction.handler({
+        httpMethod: "POST",
+        headers: { authorization: "Bearer owner-token" },
+        body: JSON.stringify({ action: "update-message-report", reportId, status: "resolved" })
+      });
+      assert.equal(updated.statusCode, 200);
+      assert.equal(JSON.parse(updated.body).status, "resolved");
+      assert.equal(calls.at(-1).options.method, "PATCH");
+      assert.deepEqual(JSON.parse(calls.at(-1).options.body), { status: "resolved" });
+    } finally {
+      global.fetch = previousFetch;
+    }
+  });
+});
+
 test("owner approval sends a Supabase invite before advancing the request to invited", async () => {
   await withEnvironment({
     SUPABASE_URL: "https://example.supabase.co",

@@ -205,11 +205,38 @@ async function listModerationItems(config) {
   };
 }
 
+async function listMessageReports(config) {
+  const query = new URLSearchParams({
+    select: "id,reporter_id,reported_user_id,swap_request_id,message_id,reason,details,reported_message_body,status,created_at,updated_at",
+    order: "created_at.desc",
+    limit: "200"
+  });
+  const reports = await supabaseRequest(config, `/rest/v1/swap_message_reports?${query}`);
+  const userIds = [...new Set(reports.flatMap((report) =>
+    [report.reporter_id, report.reported_user_id].filter(isUuid)
+  ))];
+  const profiles = userIds.length
+    ? await supabaseRequest(config, `/rest/v1/profiles?${new URLSearchParams({
+      select: "id,display_name",
+      id: `in.(${userIds.join(",")})`
+    })}`)
+    : [];
+  const names = new Map(profiles.map((profile) => [profile.id, profile.display_name]));
+  return {
+    reports: reports.map((report) => ({
+      ...report,
+      reporter_name: names.get(report.reporter_id) || "Deleted member",
+      reported_name: names.get(report.reported_user_id) || "Deleted member"
+    }))
+  };
+}
+
 async function getDashboardData(config, event) {
   const resource = event.queryStringParameters?.resource || "overview";
   if (resource === "requests") return { requests: await listRequests(config) };
   if (resource === "members") return await listMembers(config, event);
   if (resource === "moderation") return await listModerationItems(config);
+  if (resource === "message-reports") return await listMessageReports(config);
   if (resource === "pages") {
     const pages = await supabaseRequest(config, "/rest/v1/site_pages?select=page_key,title,content,draft_content,published_at,updated_at&order=page_key.asc");
     return { pages };
@@ -372,6 +399,22 @@ async function handlePost(event, config, adminUser) {
     });
     if (!post) return response(404, { error: "That community post was not found." });
     return response(200, post);
+  }
+  if (body.action === "update-message-report") {
+    if (!isUuid(body.reportId) || !["in_review", "resolved", "dismissed", "new"].includes(body.status)) {
+      return response(400, { error: "Choose a valid message report and review status." });
+    }
+    const query = new URLSearchParams({
+      select: "id,status,updated_at",
+      id: `eq.${body.reportId}`
+    });
+    const [report] = await supabaseRequest(config, `/rest/v1/swap_message_reports?${query}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ status: body.status })
+    });
+    if (!report) return response(404, { error: "That message report was not found." });
+    return response(200, report);
   }
   if (body.action === "save-page") {
     if (typeof body.pageKey !== "string" || !/^[a-z0-9-]{1,60}$/.test(body.pageKey)

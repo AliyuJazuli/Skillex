@@ -76,6 +76,7 @@ function showBackendStatus(message) {
 
 function getUserFacingError(error, fallback) {
   const message = String(error?.message || "").toLowerCase();
+  const errorDetails = `${error?.message || ""} ${error?.details || ""} ${error?.hint || ""} ${error?.constraint || ""}`.toLowerCase();
   const code = String(error?.code || "");
   const status = Number(error?.status || error?.statusCode) || 0;
   const networkFailure = error instanceof TypeError
@@ -87,13 +88,19 @@ function getUserFacingError(error, fallback) {
     /^open the latest password-reset email link first/,
     /^this invitation link is missing its access request/,
     /^log in again before/,
+    /^enter your profile name/,
     /^enter your current password/,
     /^enter your name and a valid email/,
     /^the backup contains invalid/,
     /^this custom skill/,
     /^in-site messaging is not set up yet/,
+    /^message safety controls are not set up yet/,
     /^write a message before sending it/,
-    /^messages must be 2,000 characters or fewer/
+    /^messages must be 2,000 characters or fewer/,
+    /^this member does not accept new exchange requests/,
+    /^choose a valid member to block/,
+    /^choose a valid report reason/,
+    /^this image could not be processed/
   ];
 
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -119,7 +126,13 @@ function getUserFacingError(error, fallback) {
     return "This feature is temporarily unavailable while Skillex updates its data setup. Please try again later.";
   }
   if (code === "23505" || /duplicate key|already exists/i.test(message)) {
-    return "This information already exists. Refresh the page and try again.";
+    if (/user[_ ]?name/.test(errorDetails)) {
+      return "That username is already in use. Choose a different username.";
+    }
+    if (/\bemail\b/.test(errorDetails)) {
+      return "That email address is already in use. Use a different address or log in.";
+    }
+    return "That value is already in use. Choose a different one.";
   }
   if (safeMessagePatterns.some((pattern) => pattern.test(message))) return error.message;
   return fallback;
@@ -2173,18 +2186,33 @@ function enrichLesson(skill, lesson, index, allLessons) {
   const nextTitle = allLessons[index + 1]?.title || allLessons[index + 1] || "";
   const lessonPractice = coursePracticeActivities[skill.title]?.[index];
   const genericMiniProject = lesson.miniProject?.startsWith(`Create a small ${skill.title} project that solves a real student problem`);
+  const genericInteractive = lesson.interactive?.startsWith("Complete the exercise below")
+    || lesson.interactive === "Complete one short task and keep your notes nearby so you can revisit them later.";
   const practicePrompt = lessonPractice
-    ? `Open ${guide.tools}. ${lessonPractice}`
-    : lesson.interactive
-      ? `${lesson.interactive} Use ${guide.tools}.`
-      : `Open ${guide.tools}. ${guide.do}`;
+    ? `Open ${guide.tools}. Before you begin, write one success check for "${title}": ${guide.check}`
+    : genericInteractive
+      ? `Open ${guide.tools}. Make a small example focused on "${title}", predict what will happen, then check your result.`
+      : lesson.interactive
+        ? `${lesson.interactive} Use ${guide.tools}.`
+        : `Open ${guide.tools}. Make a small example focused on "${title}", then check your result.`;
   const miniProject = genericMiniProject
-    ? `Use ${guide.tools} to build ${guide.project}, applying the "${title}" lesson. Check your result: ${guide.check} Save or share: ${guide.output}.`
+    ? `Use ${guide.tools} to build ${guide.project}, focusing this lesson's work on "${title}". Include one example that tests the lesson's main idea. Check your result: ${guide.check} Save or share: ${guide.output}.`
     : lesson.miniProject
       ? `${lesson.miniProject} Tools: ${guide.tools}. Finish by saving ${guide.output}.`
-      : `Use ${guide.tools} to build ${guide.project}. Check your result: ${guide.check} Save or share: ${guide.output}.`;
+      : `Use ${guide.tools} to build ${guide.project}, focusing this lesson's work on "${title}". Check your result: ${guide.check} Save or share: ${guide.output}.`;
   const browserCode = skill.id === "html-css" ? `<!doctype html>\n<html><head><style>body{font-family:system-ui;padding:24px}.card{max-width:360px;padding:20px;border-radius:16px;background:#ede9fe;color:#312e81}button{padding:10px 14px;border:0;border-radius:8px;background:#6d28d9;color:#fff}</style></head><body><main class="card"><h1>${title}</h1><p>Change this text, colour, or spacing, then press Run.</p><button>Practise</button></main></body></html>` : skill.id === "javascript" ? `<!doctype html>\n<html><body style="font-family:system-ui;padding:24px"><h1 id="count">0</h1><button id="add">Add one</button><script>let count=0;document.querySelector('#add').addEventListener('click',()=>{count+=1;document.querySelector('#count').textContent=count;});</script></body></html>` : "";
   const syntax = skill.id === "python" ? `# ${title}\nname = "Ada"\nprint(f"Hello, {name}")` : skill.id === "kotlin" ? `// ${title}\nfun greet(name: String): String {\n  return "Hello, $name"\n}\nprintln(greet("Ada"))` : "";
+  const generatedExercises = lessonPractice
+    ? [
+        lessonPractice,
+        `Change one condition in your "${title}" example and compare the result.`,
+      `Save the "${title}" result as ${guide.output} and check it against: ${guide.check}`
+      ]
+    : [
+        `Use "${title}" to complete a small task in ${guide.tools}.`,
+        `Repeat your "${title}" example with one different input or constraint, then compare the result.`,
+      `Save the "${title}" result as ${guide.output} and check it against: ${guide.check}`
+      ];
   return {
     ...lesson,
     title,
@@ -2197,17 +2225,15 @@ function enrichLesson(skill, lesson, index, allLessons) {
     code: lesson.code || browserCode,
     explanation: lesson.explanation || `Work in three passes. Pass 1: identify the outcome and the key idea. Pass 2: follow the example and name each choice you make. Pass 3: change one part and explain how the result changes. This method makes learning active instead of passive.`,
     examples: lesson.examples || `Guided example: ${guide.do}. Keep the first version simple. Then create a second version that improves one choice—clarity, structure, contrast, correctness, or pacing.`,
-    steps: lesson.steps || (lessonPractice
-      ? [`Open ${guide.tools}.`, lessonPractice, `Use this self-check: ${guide.check}`]
-      : [`State the outcome of ${title} in your own words.`, guide.do, `Use this self-check: ${guide.check}`, "Make one improvement and record what changed."]),
+    steps: lesson.steps?.length ? lesson.steps : undefined,
     interactive: `${practicePrompt} Check: ${guide.check} Save: ${guide.output}.`,
     commonMistakes: lesson.commonMistakes?.length ? lesson.commonMistakes : ["Trying to make the first attempt perfect", "Changing several things before checking the result", "Skipping the self-check or feedback step"],
     memoryAid: lesson.memoryAid || "Learn it, do it, check it, improve it.",
     exercises: lessonPractice
-      ? [`Repeat the task with a different example or constraint.`, `Review your result: ${guide.check}`, `Save your evidence: ${guide.output}`]
+      ? generatedExercises
       : lesson.exercises?.length
         ? lesson.exercises
-        : [`Explain ${title} in two plain sentences.`, guide.do, `Review your work: ${guide.check}`],
+        : generatedExercises,
     quiz: lesson.quiz || { q: `What is the most effective next step after a first attempt at ${title}?`, options: ["Check the result and improve one specific thing", "Start a different topic immediately", "Memorize without practising", "Ignore feedback"], answer: 0 },
     miniProject,
     summary: lesson.summary || `${title} becomes easier when you practise one focused action, inspect the result, and improve deliberately.`,
@@ -2633,6 +2659,20 @@ function getSkillProgress(skillId) {
   return progressMap[skillId] || { completedLessons: [], activeLesson: "", notes: "" };
 }
 
+function getSkillBrowseActionLabel(progress, progressPercent) {
+  if (progressPercent >= 100) return "Review course";
+  if (progress?.activeLesson || progress?.completedLessons?.length) return "Continue learning";
+  return "Start learning";
+}
+
+function getSkillLearningHref(skill) {
+  if (!skill) return "browse.html";
+  const progress = getSkillProgress(skill.id);
+  const firstLesson = skill.lessons?.[0] || skill.lessonDetails?.[0]?.title || "";
+  const lesson = progress.activeLesson || firstLesson;
+  return `skill.html?skill=${encodeURIComponent(skill.id)}${lesson ? `&lesson=${encodeURIComponent(lesson)}` : ""}`;
+}
+
 function saveSkillProgress(skillId, updates) {
   const progressMap = getSkillProgressMap();
   const current = getSkillProgress(skillId);
@@ -2666,22 +2706,28 @@ function getLearningStreak() {
 }
 
 function computeRecommendations() {
-  const completed = Object.keys(getSkillProgressMap()).filter((skillId) => getSkillProgressPercent(skillId) === 100);
-  const saved = getSavedSkills();
+  const progressMap = getSkillProgressMap();
+  const completed = Object.keys(progressMap).filter((skillId) => getSkillProgressPercent(skillId) === 100);
+  const saved = new Set(getSavedSkills());
+  const started = new Set(Object.entries(progressMap)
+    .filter(([, progress]) => progress?.activeLesson || progress?.completedLessons?.length)
+    .map(([skillId]) => skillId));
+  const isAvailable = (skill) => !saved.has(skill.id)
+    && !started.has(skill.id)
+    && getSkillProgressPercent(skill.id) < 100;
   const recs = [];
   completed.forEach((id) => {
     const base = getSkillById(id);
     if (!base) return;
     skillCatalog.forEach((s) => {
       if (s.id === id) return;
-      if (saved.includes(s.id)) return;
-      if (getSkillProgressPercent(s.id) === 100) return;
+      if (!isAvailable(s)) return;
       if (s.category === base.category && !recs.includes(s.id)) recs.push(s.id);
     });
   });
   // fallback: popular picks
   if (!recs.length) {
-    recs.push(...skillCatalog.slice(0, 5).map((s) => s.id));
+    recs.push(...skillCatalog.filter(isAvailable).slice(0, 5).map((s) => s.id));
   }
   return recs.slice(0, 6).map((id) => getSkillById(id)).filter(Boolean);
 }
@@ -2840,6 +2886,7 @@ async function refreshSwapNotifications() {
   const refresh = (async () => {
     try {
       const requests = await backend.loadSwapRequests(user.id, skillCatalog);
+      initializeMessageNotifications(user, false, requests);
       writeStorage(STORAGE_KEYS.swapRequests, requests);
       if (window.__SKILLEX_USER_DATA_CACHE?.userId === user.id) {
         window.__SKILLEX_USER_DATA_CACHE.state.requests = requests;
@@ -2879,6 +2926,7 @@ async function refreshSwapNotifications() {
 
 function initializeSwapNotifications(enabled = true) {
   const user = getCurrentUser();
+  initializeMessageNotifications(user);
   if (!enabled || localStorage.getItem(STORAGE_KEYS.swapNotificationsEnabled) === "false" || !user?.id) {
     if (window.__SKILLEX_SWAP_NOTIFICATION_TIMER) {
       clearInterval(window.__SKILLEX_SWAP_NOTIFICATION_TIMER);
@@ -2911,6 +2959,102 @@ function initializeSwapNotifications(enabled = true) {
   };
   document.addEventListener("visibilitychange", window.__SKILLEX_SWAP_VISIBILITY_HANDLER);
   refreshSwapNotifications();
+}
+
+function initializeMessageNotifications(user = getCurrentUser(), force = false, knownRequests = null) {
+  const state = window.__SKILLEX_MESSAGE_NOTIFICATION_STATE ||= {
+    userId: "",
+    requestIds: "",
+    initialized: false,
+    loading: false,
+    unsubscribe: null,
+    seenIds: new Set(),
+    requestRefreshTimer: 0,
+    visibilityHandler: null,
+    generation: 0
+  };
+  if (!user?.id || !backend?.isConfigured) {
+    state.generation += 1;
+    state.unsubscribe?.();
+    if (state.requestRefreshTimer) clearInterval(state.requestRefreshTimer);
+    if (state.visibilityHandler) document.removeEventListener("visibilitychange", state.visibilityHandler);
+    state.userId = "";
+    state.requestIds = "";
+    state.initialized = false;
+    state.loading = false;
+    state.unsubscribe = null;
+    state.requestRefreshTimer = 0;
+    state.visibilityHandler = null;
+    return;
+  }
+  if (state.userId !== user.id) {
+    state.generation += 1;
+    state.unsubscribe?.();
+    if (state.requestRefreshTimer) clearInterval(state.requestRefreshTimer);
+    if (state.visibilityHandler) document.removeEventListener("visibilitychange", state.visibilityHandler);
+    state.userId = user.id;
+    state.requestIds = "";
+    state.initialized = false;
+    state.loading = false;
+    state.unsubscribe = null;
+    state.requestRefreshTimer = 0;
+    state.visibilityHandler = null;
+    state.seenIds.clear();
+  }
+  if (localStorage.getItem(STORAGE_KEYS.swapNotificationsEnabled) === "false") {
+    if (!state.requestRefreshTimer) {
+      state.requestRefreshTimer = window.setInterval(() => initializeMessageNotifications(getCurrentUser(), true), 60000);
+    }
+    if (!state.visibilityHandler) {
+      state.visibilityHandler = () => {
+        if (document.visibilityState === "visible") initializeMessageNotifications(getCurrentUser(), true);
+      };
+      document.addEventListener("visibilitychange", state.visibilityHandler);
+    }
+  } else {
+    if (state.requestRefreshTimer) clearInterval(state.requestRefreshTimer);
+    if (state.visibilityHandler) document.removeEventListener("visibilitychange", state.visibilityHandler);
+    state.requestRefreshTimer = 0;
+    state.visibilityHandler = null;
+  }
+  if (state.loading || (state.initialized && !force && !knownRequests)) return;
+
+  state.loading = true;
+  const generation = ++state.generation;
+  const requestLoad = knownRequests ? Promise.resolve(knownRequests) : backend.loadSwapRequests(user.id, skillCatalog);
+  requestLoad.then((requests) => {
+    if (state.generation !== generation || getCurrentUser()?.id !== user.id) return;
+    const accepted = requests.filter((request) =>
+      request.acceptedAt && request.status === "accepted"
+    );
+    const requestIds = accepted.map((request) => request.id).sort().join(",");
+    if (requestIds === state.requestIds && state.initialized) return;
+    state.unsubscribe?.();
+    state.unsubscribe = null;
+    state.requestIds = requestIds;
+    if (requestIds) {
+      state.unsubscribe = backend.subscribeToSwapMessages(accepted.map((request) => request.id), (message, eventType) => {
+        if (eventType !== "INSERT" || getCurrentUser()?.id !== user.id || message.sender_id === user.id || !message.id) return;
+        if (state.seenIds.has(message.id)) return;
+        state.seenIds.add(message.id);
+        if (state.seenIds.size > 200) state.seenIds.delete(state.seenIds.values().next().value);
+        const request = accepted.find((item) => item.id === message.swap_request_id);
+        showToast(`New message from ${request?.peerName || "your exchange partner"}.`, "info", 7000);
+        refreshUnreadMessageCount().catch((error) => reportBackendError(error, "update unread message notifications"));
+      }, (status) => {
+        if (["CHANNEL_ERROR", "TIMED_OUT"].includes(status)) {
+          console.error("Skillex could not keep the live message notification connection open:", status);
+        }
+      });
+    }
+    state.initialized = true;
+  }).catch((error) => {
+    if (state.generation === generation && getCurrentUser()?.id === user.id) {
+      reportBackendError(error, "receive new message notifications");
+    }
+  }).finally(() => {
+    if (state.generation === generation) state.loading = false;
+  });
 }
 
 function updateAuthLinks() {
@@ -3235,19 +3379,25 @@ function attachBrowseInteractions() {
   function renderCatalogCards() {
     if (!browseGrid) return;
 
-    browseGrid.innerHTML = skillCatalog.map((skill, index) => `
-      <article class="skill-card" data-card-tone="${getCatalogueCardTone(index)}" data-skill-id="${skill.id}" data-category="${skill.category}" data-title="${skill.title}">
-        <div class="skill-card__top">
-          <h3>${skill.title}</h3>
-          <span class="pill">${skill.level}</span>
-        </div>
-        <p>${skill.description}</p>
-        <div class="skill-card__actions">
-          <button class="btn btn-small learn-btn" type="button">Start from beginning</button>
-          <button class="btn btn-secondary btn-small save-btn" type="button">Save for later</button>
-        </div>
-      </article>
-    `).join("");
+    const savedSkills = new Set(getSavedSkills());
+    browseGrid.innerHTML = skillCatalog.map((skill, index) => {
+      const progress = getSkillProgress(skill.id);
+      const isSaved = savedSkills.has(skill.id);
+      const actionLabel = getSkillBrowseActionLabel(progress, getSkillProgressPercent(skill.id));
+      return `
+        <article class="skill-card" data-card-tone="${getCatalogueCardTone(index)}" data-skill-id="${skill.id}" data-category="${skill.category}" data-title="${skill.title}">
+          <div class="skill-card__top">
+            <h3>${skill.title}</h3>
+            <span class="pill">${skill.level}</span>
+          </div>
+          <p>${skill.description}</p>
+          <div class="skill-card__actions">
+            <button class="btn btn-small learn-btn" type="button">${actionLabel}</button>
+            <button class="btn btn-secondary btn-small save-btn${isSaved ? " is-saved" : ""}" type="button" aria-pressed="${isSaved}">${isSaved ? "Saved" : "Save for later"}</button>
+          </div>
+        </article>
+      `;
+    }).join("");
     browseGrid.setAttribute("aria-busy", "false");
 
     browseGrid.querySelectorAll(".skill-card").forEach((card) => {
@@ -3260,16 +3410,14 @@ function attachBrowseInteractions() {
       const saveButton = card.querySelector(".save-btn");
 
       learnButton?.addEventListener("click", () => {
-        const firstLesson = skill?.lessons?.[0] || skill?.lessonDetails?.[0]?.title || "";
         addRecentlyViewed(skillId);
-        navigateTo(`skill.html?skill=${skillId}${firstLesson ? `&lesson=${encodeURIComponent(firstLesson)}` : ""}`);
+        navigateTo(getSkillLearningHref(skill));
       });
 
       card.addEventListener("click", (event) => {
         if (event.target.closest("button")) return;
-        const firstLesson = skill?.lessons?.[0] || skill?.lessonDetails?.[0]?.title || "";
         addRecentlyViewed(skillId);
-        navigateTo(`skill.html?skill=${skillId}${firstLesson ? `&lesson=${encodeURIComponent(firstLesson)}` : ""}`);
+        navigateTo(getSkillLearningHref(skill));
       });
 
       saveButton?.addEventListener("click", (event) => {
@@ -3281,14 +3429,19 @@ function attachBrowseInteractions() {
           return;
         }
 
-        const saved = getSavedSkills();
-        if (!saved.includes(skillId)) {
-          saved.push(skillId);
-          saveSavedSkills(saved);
-        }
+        const saved = new Set(getSavedSkills());
+        const isSaved = saved.has(skillId);
+        if (isSaved) saved.delete(skillId);
+        else saved.add(skillId);
+        saveSavedSkills([...saved]);
+        saveButton.textContent = isSaved ? "Save for later" : "Saved";
+        saveButton.setAttribute("aria-pressed", String(!isSaved));
+        saveButton.classList.toggle("is-saved", !isSaved);
         if (learningPanel) {
           const title = card.dataset.title || "Skill";
-          learningPanel.innerHTML = `<h3>${title} saved</h3><p>You can revisit it anytime from your dashboard or saved skills page.</p>`;
+          learningPanel.innerHTML = isSaved
+            ? `<h3>${escapeHTML(title)} removed from saved skills</h3><p>You can save it again whenever you like.</p>`
+            : `<h3>${escapeHTML(title)} saved</h3><p>You can revisit it anytime from your dashboard or saved skills page.</p>`;
         }
       });
     });
@@ -3401,11 +3554,11 @@ function renderDashboard() {
     const savedSkills = getSavedSkills();
     if (savedSkills.length) {
       savedList.innerHTML = `
-        <div class="badge-list">
+        <div class="rec-list">
           ${savedSkills
             .map((skillId) => {
               const skill = getSkillById(skillId);
-              return `<div class="badge-item">${skill ? skill.title : skillId}</div>`;
+              return `<div class="rec-item"><a href="${getSkillLearningHref(skill)}">${escapeHTML(skill?.title || skillId)}</a><span class="status-pill">Saved</span></div>`;
             })
             .join("")}
         </div>
@@ -3450,12 +3603,23 @@ function renderDashboard() {
   if (recentList) {
     const recent = getRecentlyViewed();
     if (recent.length) {
+      const savedSkills = new Set(getSavedSkills());
       recentList.innerHTML = `
-        <div class="badge-list">
+        <div class="rec-list">
           ${recent
             .map((skillId) => {
               const skill = getSkillById(skillId);
-              return `<div class="badge-item">${skill ? `<a href="skill.html?skill=${skill.id}">${skill.title}</a>` : skillId}</div>`;
+              if (!skill) return "";
+              const actionLabel = getSkillBrowseActionLabel(
+                getSkillProgress(skillId),
+                getSkillProgressPercent(skillId)
+              );
+              const status = actionLabel === "Start learning" && savedSkills.has(skillId)
+                ? "Saved"
+                : actionLabel === "Start learning"
+                  ? "Explore"
+                  : actionLabel;
+              return `<div class="rec-item"><a href="${getSkillLearningHref(skill)}">${escapeHTML(skill.title)}</a><span class="status-pill">${status}</span></div>`;
             })
             .join("")}
         </div>
@@ -3511,6 +3675,29 @@ function renderSavedSkillsPage() {
   });
 }
 
+function updateSkillPageMetadata(skill) {
+  const canonicalUrl = new URL("/skill.html", window.location.origin);
+  canonicalUrl.searchParams.set("skill", skill.id);
+  const title = `Skillex | Learn ${skill.title}`;
+  const description = `${skill.description} Follow practical lessons and build a project on Skillex.`;
+  const canonical = document.querySelector('link[rel="canonical"]');
+
+  document.title = title;
+  if (canonical) canonical.href = canonicalUrl.href;
+
+  [
+    ['meta[name="description"]', description],
+    ['meta[property="og:title"]', title],
+    ['meta[property="og:description"]', description],
+    ['meta[property="og:url"]', canonicalUrl.href],
+    ['meta[name="twitter:title"]', title],
+    ['meta[name="twitter:description"]', description]
+  ].forEach(([selector, content]) => {
+    const element = document.querySelector(selector);
+    if (element) element.setAttribute("content", content);
+  });
+}
+
 function renderSkillDetailPage() {
   const detailContainer = document.getElementById("skill-detail");
   const lessonList = document.getElementById("lesson-list");
@@ -3526,6 +3713,7 @@ function renderSkillDetailPage() {
     return;
   }
 
+  updateSkillPageMetadata(skill);
   addRecentlyViewed(skill.id);
 
   const progress = getSkillProgress(skill.id);
@@ -3803,6 +3991,23 @@ function getPasswordResetRedirectUrl() {
   return new URL("/reset-password.html", window.location.origin).href;
 }
 
+function getInvitationSetupRoute(session, callbackUrl, currentPage) {
+  const requestId = session?.user?.user_metadata?.access_request_id;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId || "")
+    || currentPage === "complete-profile.html") return "";
+
+  const url = new URL(callbackUrl);
+  const params = new URLSearchParams(url.search);
+  new URLSearchParams(url.hash.slice(1)).forEach((value, key) => params.set(key, value));
+  const callbackType = params.get("type");
+  const isAuthCallback = ["access_token", "refresh_token", "code", "token_hash"]
+    .some((key) => params.has(key));
+  if (callbackType && callbackType !== "invite") return "";
+  if (callbackType !== "invite" && !isAuthCallback) return "";
+
+  return `complete-profile.html?requestId=${encodeURIComponent(requestId)}`;
+}
+
 async function handleForgotPasswordSubmit(event) {
   event.preventDefault();
   const form = event.target;
@@ -3868,21 +4073,20 @@ async function handleInvitationCompleteSubmit(event) {
       teachGoals: ""
     };
     const name = formData.get("name")?.toString().trim() || "";
+    if (!name) throw new Error("Enter your profile name to finish setting up your account.");
     const password = getConfirmedPassword(formData);
     const routeUrl = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
     const requestId = new URLSearchParams(routeUrl.search).get("requestId")
       || session.user.user_metadata?.access_request_id;
     if (!requestId) throw new Error("This invitation link is missing its access request. Open the latest invite email again.");
-    if (name) {
-      const result = await backend.updateProfile(session.user, {
-        name,
-        email: session.user.email || currentUser.email,
-        bio: currentUser.bio || "",
-        learnGoals: currentUser.learnGoals || "",
-        teachGoals: currentUser.teachGoals || ""
-      }, skillCatalog);
-      saveCurrentUser(result.profile);
-    }
+    const result = await backend.updateProfile(session.user, {
+      name,
+      email: session.user.email || currentUser.email,
+      bio: currentUser.bio || "",
+      learnGoals: currentUser.learnGoals || "",
+      teachGoals: currentUser.teachGoals || ""
+    }, skillCatalog);
+    saveCurrentUser(result.profile);
     await backend.updatePassword(password);
     await callAccessRequestFunction({
       method: "POST",
@@ -4160,9 +4364,9 @@ function renderAccessRequestStatus(request, token) {
   const form = document.getElementById("access-request-form");
   if (!state || !form) return;
   const copy = {
-    pending: ["Verifying", "Your request is being reviewed", "We’ve saved your request. Check this page for an update after review."],
-    approved: ["Approved", "Your request has been approved", "The Skillex team is preparing your invitation. Watch your inbox for the secure setup link."],
-    invited: ["Invitation sent", "Your invitation is on its way", "Open the latest invitation email to choose a password and finish setting up your account."],
+    pending: ["Verifying", "Your request is being reviewed", "Your request is submitted for review. If approved, expect an invitation email from Supabase. Accept it, then create your password and complete your profile."],
+    approved: ["Approved", "Your request has been approved", "The Skillex team is preparing your Supabase invitation. Watch your inbox; when it arrives, accept it, create a password, and complete your profile."],
+    invited: ["Invitation sent", "Your invitation is on its way", "Check your inbox for the Supabase invitation email. Open and accept it, then create your password and complete your profile."],
     completed: ["Account ready", "Your account is ready", "Your invitation has been accepted. You can now sign in to Skillex."],
     declined: ["Request update", "Your request was not approved", "The Skillex team is unable to approve this request at this time."]
   };
@@ -4864,6 +5068,7 @@ async function updateSwapStatus(id, status) {
     const requests = getSwapRequests().map((request) => request.id === id ? { ...request, status } : request);
     saveSwapRequests(requests);
     if (getCurrentUser()?.id) saveSwapNotificationSnapshot(requests, getCurrentUser().id);
+    if (status === "accepted") initializeMessageNotifications(getCurrentUser(), true);
     renderSwapRequests();
     if (status === "accepted") navigateTo(`messages.html?requestId=${encodeURIComponent(id)}`);
     return true;
@@ -4925,6 +5130,53 @@ function initializeMessagesPage() {
   const queryParams = new URLSearchParams(window.SKILLEX_ROUTE_URL?.search || "");
   const requestedId = queryParams.get("requestId") || "";
   const threadStatus = document.getElementById("messages-thread-status");
+  const confirmDialog = document.getElementById("messages-confirm-dialog");
+  const reportDialog = document.getElementById("messages-report-dialog");
+  const reportForm = document.getElementById("messages-report-form");
+  const reportStatus = document.getElementById("messages-report-status");
+  let reportTarget = null;
+
+  const confirmMessageAction = ({ title, description, confirmLabel, danger = false }) => new Promise((resolve) => {
+    const cancelButton = confirmDialog?.querySelector("[data-confirm-cancel]");
+    const acceptButton = confirmDialog?.querySelector("[data-confirm-accept]");
+    if (!confirmDialog?.showModal || !cancelButton || !acceptButton) {
+      pageStatus.textContent = "Confirmation dialogs are unavailable in this browser. Update your browser and try again.";
+      resolve(false);
+      return;
+    }
+    document.getElementById("messages-confirm-title").textContent = title;
+    document.getElementById("messages-confirm-description").textContent = description;
+    acceptButton.textContent = confirmLabel;
+    acceptButton.dataset.danger = String(danger);
+    const finish = (accepted) => {
+      cancelButton.removeEventListener("click", cancel);
+      acceptButton.removeEventListener("click", accept);
+      confirmDialog.removeEventListener("cancel", cancelDialog);
+      confirmDialog.close();
+      resolve(accepted);
+    };
+    const cancel = () => finish(false);
+    const accept = () => finish(true);
+    const cancelDialog = (event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    cancelButton.addEventListener("click", cancel, { once: true });
+    acceptButton.addEventListener("click", accept, { once: true });
+    confirmDialog.addEventListener("cancel", cancelDialog, { once: true });
+    confirmDialog.showModal();
+  });
+
+  const openReportDialog = (target) => {
+    if (!reportDialog?.showModal || !reportForm) {
+      pageStatus.textContent = "Reporting is unavailable in this browser. Refresh and try again.";
+      return;
+    }
+    reportTarget = target;
+    reportForm.reset();
+    if (reportStatus) reportStatus.textContent = "";
+    reportDialog.showModal();
+  };
 
   const updateEmptyState = () => {
     const heading = empty.querySelector("h2");
@@ -5007,13 +5259,17 @@ function initializeMessagesPage() {
     document.getElementById("messages-peer-name").textContent = peerName;
     document.getElementById("messages-peer-subtitle").textContent = `${request.learnSkill} ↔ ${request.teachSkill}`;
     document.getElementById("messages-request-status").textContent = request.status;
+    const blockButton = activePanel.querySelector('[data-conversation-action="block"]');
+    if (blockButton) blockButton.textContent = request.blockedByMe ? "Unblock member" : "Block member";
     document.getElementById("messages-exchange-context").innerHTML =
       `<strong>Skill exchange</strong> &nbsp; You learn ${escapeHTML(request.learnSkill)} · You share ${escapeHTML(request.teachSkill)}`;
-    compose.hidden = request.status !== "accepted";
-    composeInput.disabled = request.status !== "accepted";
-    threadStatus.textContent = request.status === "accepted"
-      ? "Keep passwords and payment details private."
-      : "This exchange is no longer active. The conversation is read-only.";
+    compose.hidden = request.status !== "accepted" || request.blockedByMe;
+    composeInput.disabled = request.status !== "accepted" || request.blockedByMe;
+    threadStatus.textContent = request.blockedByMe
+      ? "You blocked this member. Unblock them to send messages or new exchange requests."
+      : request.status === "accepted"
+        ? "Keep passwords and personal details private."
+        : "This exchange is no longer active. The conversation is read-only.";
     updateThreadList();
 
     const previousBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
@@ -5024,7 +5280,18 @@ function initializeMessagesPage() {
       const messageRows = messages.map((message) => {
         const mine = message.sender_id === user.id;
         const metadata = `${formatMessageDate(message.created_at)}${mine && message.read_at ? " · Read" : ""}`;
-        return `<article class="messages-bubble${mine ? " is-mine" : ""}"><p>${escapeHTML(message.body)}</p><time>${escapeHTML(metadata)}</time></article>`;
+        const canUnsend = mine && Date.now() - Date.parse(message.created_at) <= 15 * 60 * 1000;
+        return `<div class="messages-bubble-row${mine ? " is-mine" : ""}">
+          <article class="messages-bubble${mine ? " is-mine" : ""}" data-message-id="${escapeHTML(message.id)}" data-created-at="${escapeHTML(message.created_at)}"><p>${escapeHTML(message.body)}</p><time>${escapeHTML(metadata)}</time></article>
+          <details class="messages-bubble-actions">
+            <summary aria-label="Message options" title="Message options"><svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><circle cx="5" cy="12" r="1.5"></circle><circle cx="12" cy="12" r="1.5"></circle><circle cx="19" cy="12" r="1.5"></circle></svg></summary>
+            <div class="messages-bubble-actions__menu">
+              <button type="button" data-message-action="hide" data-message-id="${escapeHTML(message.id)}">Delete for me</button>
+              ${canUnsend ? `<button type="button" data-message-action="unsend" data-message-id="${escapeHTML(message.id)}" data-danger="true">Unsend for everyone</button>` : ""}
+              ${mine ? "" : `<button type="button" data-message-action="report" data-message-id="${escapeHTML(message.id)}">Report message</button>`}
+            </div>
+          </details>
+        </div>`;
       }).join("");
       const requestNote = request.message
         ? `<p class="messages-first-note"><strong>Original exchange note:</strong> ${escapeHTML(request.message)}</p>`
@@ -5078,6 +5345,151 @@ function initializeMessagesPage() {
   };
 
   search.addEventListener("input", updateThreadList);
+  activePanel.addEventListener("click", async (event) => {
+    const conversationAction = event.target.closest("[data-conversation-action]");
+    const messageAction = event.target.closest("[data-message-action]");
+    if ((!conversationAction && !messageAction) || !selectedRequest) return;
+    const actionButton = conversationAction || messageAction;
+    actionButton.closest("details")?.removeAttribute("open");
+    if (conversationAction) {
+      const action = conversationAction.dataset.conversationAction;
+      if (action === "report") {
+        openReportDialog({
+          requestId: selectedRequest.id,
+          reportedUserId: selectedRequest.peerId,
+          messageId: null
+        });
+        return;
+      }
+      if (action === "hide") {
+        const confirmed = await confirmMessageAction({
+          title: "Delete this conversation?",
+          description: "It will disappear from your inbox only. The other person keeps their copy, and a new message can make it appear again.",
+          confirmLabel: "Delete for me",
+          danger: true
+        });
+        if (!confirmed) return;
+        try {
+          await backend.hideSwapConversation(selectedRequest.id, user.id);
+          inbox = inbox.filter((request) => request.id !== selectedRequest.id);
+          selectedRequest = null;
+          selectedRequestId = "";
+          layout.classList.remove("has-active-thread");
+          activePanel.hidden = true;
+          empty.hidden = false;
+          setMessagesRoute();
+          updateEmptyState();
+          updateThreadList();
+          showToast("Conversation deleted from your inbox.", "success");
+        } catch (error) {
+          pageStatus.textContent = getUserFacingError(error, "We couldn't delete this conversation. Try again.");
+        }
+        return;
+      }
+      if (action === "block") {
+        const shouldBlock = !selectedRequest.blockedByMe;
+        const confirmed = await confirmMessageAction({
+          title: shouldBlock ? `Block ${selectedRequest.peerName}?` : `Unblock ${selectedRequest.peerName}?`,
+          description: shouldBlock
+            ? "They won't be able to message you or send new exchange requests. Existing exchanges and their history won't be canceled."
+            : "This member will be able to message you and send new exchange requests again.",
+          confirmLabel: shouldBlock ? "Block member" : "Unblock member",
+          danger: shouldBlock
+        });
+        if (!confirmed) return;
+        try {
+          await backend.setSwapUserBlock(user.id, selectedRequest.peerId, shouldBlock);
+          selectedRequest.blockedByMe = shouldBlock;
+          inbox = inbox.map((request) => request.id === selectedRequest.id
+            ? { ...request, blockedByMe: shouldBlock }
+            : request);
+          await renderConversation(selectedRequest, true);
+          showToast(shouldBlock ? "Member blocked. Existing exchanges were not changed." : "Member unblocked.", "success");
+        } catch (error) {
+          pageStatus.textContent = getUserFacingError(error, "We couldn't update this member's block status. Try again.");
+        }
+      }
+      return;
+    }
+
+    const messageId = messageAction.dataset.messageId;
+    if (messageAction.dataset.messageAction === "report") {
+      const message = [...thread.querySelectorAll("[data-message-id]")].find((item) => item.dataset.messageId === messageId);
+      if (!message || message.classList.contains("is-mine")) return;
+      openReportDialog({
+        requestId: selectedRequest.id,
+        reportedUserId: selectedRequest.peerId,
+        messageId
+      });
+      return;
+    }
+    if (messageAction.dataset.messageAction === "hide") {
+      try {
+        await backend.hideSwapMessage(messageId, user.id);
+        await refreshMessageInbox(true);
+        showToast("Message deleted for you.", "success");
+      } catch (error) {
+        pageStatus.textContent = getUserFacingError(error, "We couldn't delete this message. Try again.");
+      }
+      return;
+    }
+    if (messageAction.dataset.messageAction === "unsend") {
+      const message = [...thread.querySelectorAll("[data-message-id]")].find((item) => item.dataset.messageId === messageId);
+      const createdAt = message?.dataset.createdAt;
+      if (!createdAt || Date.now() - Date.parse(createdAt) > 15 * 60 * 1000) {
+        pageStatus.textContent = "Messages can only be unsent within 15 minutes of sending.";
+        return;
+      }
+      const confirmed = await confirmMessageAction({
+        title: "Unsend this message?",
+        description: "This removes the message for both people in this exchange. You can unsend it only within 15 minutes of sending.",
+        confirmLabel: "Unsend for everyone",
+        danger: true
+      });
+      if (!confirmed) return;
+      try {
+        await backend.unsendSwapMessage(messageId, user.id);
+        await refreshMessageInbox(true);
+        showToast("Message unsent for everyone.", "success");
+      } catch (error) {
+        pageStatus.textContent = getUserFacingError(error, "This message could not be unsent. The 15-minute window may have passed.");
+      }
+    }
+  });
+  reportForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!reportTarget) return;
+    const submit = reportForm.querySelector('button[type="submit"]');
+    const values = new FormData(reportForm);
+    if (submit) submit.disabled = true;
+    try {
+      await backend.reportSwapUser({
+        reporterId: user.id,
+        reportedUserId: reportTarget.reportedUserId,
+        requestId: reportTarget.requestId,
+        messageId: reportTarget.messageId,
+        reason: values.get("reason"),
+        details: values.get("details")
+      });
+      reportDialog.close();
+      reportTarget = null;
+      if (reportStatus) reportStatus.textContent = "";
+      showToast("Report sent to the Skillex moderation team.", "success");
+    } catch (error) {
+      if (reportStatus) {
+        reportStatus.textContent = getUserFacingError(error, "We couldn't send your report. Check your connection and try again.");
+      }
+    } finally {
+      if (submit) submit.disabled = false;
+    }
+  });
+  reportForm?.querySelector("[data-report-cancel]")?.addEventListener("click", () => {
+    reportDialog.close();
+    reportTarget = null;
+  });
+  reportDialog?.addEventListener("cancel", () => {
+    reportTarget = null;
+  });
   document.getElementById("messages-back")?.addEventListener("click", () => {
     selectedRequestId = "";
     selectedRequest = null;
@@ -5099,10 +5511,13 @@ function initializeMessagesPage() {
       await backend.sendSwapMessage(selectedRequest.id, user.id, body);
       composeInput.value = "";
       await refreshMessageInbox();
-      threadStatus.textContent = "Keep passwords and payment details private.";
+      threadStatus.textContent = "Keep passwords and personal details private.";
     } catch (error) {
       console.error("Could not send this Skillex message:", error);
-      threadStatus.textContent = getUserFacingError(error, "We couldn't send your message. Check your connection and try again.");
+      const errorMessage = String(error?.message || "");
+      threadStatus.textContent = String(error?.code || "") === "42501" || /row-level security|permission denied/i.test(errorMessage)
+        ? "Messaging isn't available for this exchange. The other member may have blocked messages, or this exchange may no longer be active."
+        : getUserFacingError(error, "We couldn't send your message. Check your connection and try again.");
     } finally {
       if (sendButton) sendButton.disabled = false;
     }
@@ -5498,9 +5913,9 @@ function mergeLocalCoursePractice(content, localSkill) {
 
     return {
       ...lesson,
-      interactive: localLesson.interactive || lesson.interactive,
-      exercises: localLesson.exercises || lesson.exercises,
-      miniProject: localLesson.miniProject || lesson.miniProject
+      interactive: lesson.interactive || localLesson.interactive,
+      exercises: lesson.exercises?.length ? lesson.exercises : localLesson.exercises,
+      miniProject: lesson.miniProject || localLesson.miniProject
     };
   });
   return mergedContent;
@@ -5825,7 +6240,7 @@ async function initializeApp() {
   ]);
   const protectedPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "messages.html"]);
   const coursePages = new Set(["browse.html", "skill.html", "dashboard.html", "saved-skills.html"]);
-  const userDataPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "settings.html", "swap.html", "communities.html", "messages.html"]);
+  const userDataPages = new Set(["browse.html", "dashboard.html", "profile.html", "saved-skills.html", "settings.html", "swap.html", "communities.html", "messages.html"]);
   const currentUser = getCurrentUser();
   if (immediatePages.has(page) || (protectedPages.has(page) && currentUser?.id)) {
     initializePage();
@@ -5838,7 +6253,12 @@ async function initializeApp() {
       try {
         const session = await backend.getSession();
         if (pageAtStart === "complete-profile.html") showInvitationAccountStatus(session);
+        const invitationSetupRoute = getInvitationSetupRoute(session, window.location.href, pageAtStart);
         clearAuthCallbackUrl();
+        if (invitationSetupRoute) {
+          navigateTo(invitationSetupRoute, "replace");
+          return;
+        }
         if (!session) {
           saveCurrentUser(null);
         } else {
@@ -5865,6 +6285,7 @@ async function initializeApp() {
       initializeSwapNotifications(true);
       if (!isCurrentPage()) return;
       if (pageAtStart === "index.html") renderHomePage(false);
+      if (pageAtStart === "browse.html") window.SkillexRefreshBrowse?.();
       if (pageAtStart === "dashboard.html") renderDashboard();
       if (pageAtStart === "saved-skills.html") renderSavedSkillsPage();
       if (pageAtStart === "swap.html") renderSwapRequests();
@@ -5896,7 +6317,12 @@ async function initializeApp() {
 
   try {
     const session = await backend.getSession();
+    const invitationSetupRoute = getInvitationSetupRoute(session, window.location.href, page);
     clearAuthCallbackUrl();
+    if (invitationSetupRoute) {
+      navigateTo(invitationSetupRoute, "replace");
+      return true;
+    }
     if (!session) {
       saveCurrentUser(null);
     } else {

@@ -1840,7 +1840,8 @@ a:focus, button:focus, .lesson-link:focus{outline:3px solid color-mix(in srgb, v
 .messages-inbox__heading h2 { margin: 0; font-size: 1.12rem; }
 .messages-inbox__heading p { margin: .2rem 0 0; color: var(--muted); font-size: .82rem; }
 .messages-unread-total { padding: .2rem .55rem; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: .75rem; font-weight: 800; }
-.messages-search { display: flex; align-items: center; gap: .55rem; padding: .65rem .75rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--surface-2); color: var(--muted); }
+.messages-search { display: flex; flex-direction: row; align-items: center; gap: .55rem; padding: .65rem .75rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--surface-2); color: var(--muted); }
+.messages-search svg { width: 1.05rem; height: 1.05rem; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.8; }
 .messages-search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: .8rem; }
 .messages-search input:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .messages-thread-list { display: grid; gap: .35rem; margin-top: .8rem; }
@@ -1881,14 +1882,36 @@ a:focus, button:focus, .lesson-link:focus{outline:3px solid color-mix(in srgb, v
 .messages-peer h2 { overflow: hidden; margin: 0; font-size: 1rem; text-overflow: ellipsis; white-space: nowrap; }
 .messages-peer p { margin: .18rem 0 0; overflow: hidden; color: var(--muted); font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
 .messages-status { padding: .3rem .6rem; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: .7rem; font-weight: 800; text-transform: capitalize; white-space: nowrap; }
+.messages-actions { position: relative; flex: 0 0 auto; }
+.messages-actions > summary,
+.messages-bubble-actions > summary { width: 2.15rem; height: 2.15rem; display: grid; place-items: center; border: 1px solid var(--border); border-radius: .7rem; background: var(--surface); color: var(--text); cursor: pointer; list-style: none; }
+.messages-actions > summary::-webkit-details-marker,
+.messages-bubble-actions > summary::-webkit-details-marker { display: none; }
+.messages-actions > summary svg,
+.messages-bubble-actions > summary svg { width: 1.15rem; height: 1.15rem; fill: currentColor; }
+.messages-actions__menu,
+.messages-bubble-actions__menu { position: absolute; z-index: 4; top: calc(100% + .35rem); right: 0; min-width: 12rem; display: grid; gap: .2rem; padding: .35rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--surface); box-shadow: var(--shadow); }
+.messages-actions__menu button,
+.messages-bubble-actions__menu button { width: 100%; padding: .55rem .65rem; border: 0; border-radius: .5rem; background: transparent; color: var(--text); font: inherit; font-size: .78rem; text-align: left; cursor: pointer; }
+.messages-actions__menu button:hover,
+.messages-bubble-actions__menu button:hover { background: var(--surface-2); }
+.messages-actions__menu button[data-danger="true"],
+.messages-bubble-actions__menu button[data-danger="true"] { color: var(--danger, #b42318); }
 .messages-exchange-context { margin: .8rem 1rem 0; padding: .7rem .85rem; border: 1px solid var(--border); border-radius: .85rem; background: var(--surface-2); color: var(--muted); font-size: .78rem; }
 .messages-exchange-context strong { color: var(--text); }
 .messages-thread { min-height: 280px; max-height: 56vh; display: flex; flex: 1; flex-direction: column; gap: .75rem; overflow-y: auto; padding: 1rem 1.2rem; scroll-behavior: smooth; }
 .messages-day { align-self: center; padding: .2rem .55rem; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: .68rem; }
+.messages-bubble-row { max-width: 100%; display: flex; align-items: flex-end; gap: .3rem; }
+.messages-bubble-row:not(.is-mine) { align-self: flex-start; }
+.messages-bubble-row.is-mine { align-self: flex-end; }
 .messages-bubble { max-width: min(80%, 34rem); padding: .65rem .8rem; border: 1px solid var(--border); border-radius: 1rem 1rem 1rem .25rem; background: var(--surface); overflow-wrap: anywhere; }
 .messages-bubble.is-mine { align-self: flex-end; border-color: color-mix(in srgb, var(--primary) 22%, var(--border)); border-radius: 1rem 1rem .25rem 1rem; background: var(--primary-soft); }
 .messages-bubble p { margin: 0; white-space: pre-wrap; }
 .messages-bubble time { display: block; margin-top: .3rem; color: var(--muted); font-size: .65rem; text-align: right; }
+.messages-bubble-actions { position: relative; flex: 0 0 auto; }
+.messages-bubble-actions > summary { width: 1.8rem; height: 1.8rem; border: 0; background: transparent; color: var(--muted); }
+.messages-bubble-actions > summary svg { width: 1rem; height: 1rem; }
+.messages-bubble-actions__menu { min-width: 10.5rem; }
 .messages-first-note { max-width: 34rem; align-self: center; padding: .8rem; color: var(--muted); font-size: .78rem; text-align: center; }
 .messages-thread-status { min-height: 1.1rem; margin: 0; padding: 0 1rem; color: var(--muted); font-size: .75rem; }
 .messages-compose { display: flex; align-items: flex-end; gap: .65rem; padding: .8rem 1rem 1rem; border-top: 1px solid var(--border); }
@@ -1896,6 +1919,18 @@ a:focus, button:focus, .lesson-link:focus{outline:3px solid color-mix(in srgb, v
 .messages-compose textarea:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .messages-compose button { flex: 0 0 auto; }
 .messages-compose[hidden] { display: none; }
+.messages-dialog { width: min(92vw, 29rem); max-width: calc(100vw - 2rem); padding: 0; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.messages-dialog::backdrop { background: rgb(10 20 16 / 58%); backdrop-filter: blur(7px); }
+.messages-dialog__content { display: grid; gap: .85rem; padding: 1.25rem; }
+.messages-dialog__content h2 { margin: 0; font-size: 1.15rem; }
+.messages-dialog__content p { margin: 0; color: var(--muted); font-size: .85rem; line-height: 1.55; }
+.messages-dialog__content label { gap: .35rem; font-size: .8rem; }
+.messages-dialog__content label span { color: var(--muted); font-weight: 400; }
+.messages-dialog__content select,
+.messages-dialog__content textarea { width: 100%; min-width: 0; padding: .7rem .75rem; border: 1px solid var(--border); border-radius: .7rem; background: var(--surface-2); color: var(--text); font: inherit; font-size: .85rem; }
+.messages-dialog__content textarea { resize: vertical; }
+.messages-dialog__actions { display: flex; justify-content: flex-end; gap: .55rem; padding-top: .25rem; }
+.messages-dialog__actions button[data-danger="true"] { background: var(--danger, #b42318); color: #fff; }
 .messages-back { display: none; padding: .35rem .5rem; border: 0; background: transparent; color: var(--primary); font: inherit; font-weight: 800; cursor: pointer; }
 .messages-back:hover { text-decoration: underline; }
 .messages-page-status { margin-top: .75rem; }
@@ -1911,6 +1946,7 @@ a:focus, button:focus, .lesson-link:focus{outline:3px solid color-mix(in srgb, v
   .messages-inbox { padding: .8rem; }
   .messages-conversation__header { padding-inline: .8rem; }
   .messages-thread { padding-inline: .8rem; }
+  .messages-status { max-width: 5.2rem; overflow: hidden; text-overflow: ellipsis; }
 }
 
 @media (max-width: 600px) {
@@ -1923,6 +1959,7 @@ a:focus, button:focus, .lesson-link:focus{outline:3px solid color-mix(in srgb, v
   .messages-back { display: inline-flex; align-items: center; gap: .2rem; }
   .messages-back span { font-size: .78rem; }
   .messages-status { font-size: .63rem; }
+  .messages-actions > summary { width: 1.9rem; height: 1.9rem; }
   .messages-compose { gap: .45rem; padding: .65rem; }
   .messages-compose .btn { padding-inline: .7rem; }
   .messages-thread { max-height: none; min-height: 230px; }
@@ -7508,8 +7545,6 @@ html.dark .hero-card--exchange {
   border-color: color-mix(in srgb, var(--border) 66%, var(--glass-edge));
   background: var(--glass-glint), var(--glass-surface);
   box-shadow: var(--glass-shadow);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
 }
 
 .course-unit__topics {
@@ -12768,4 +12803,58 @@ body.dark .home-page .home-skill-grid .skill-card--featured:hover,
   color: #10251b;
   font-family: "DM Sans", "Segoe UI", sans-serif;
   font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .course-unit__header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .course-unit__toggle {
+    width: auto;
+    min-width: 84px;
+    justify-self: end;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 360px) {
+  .course-unit__header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .course-unit__toggle {
+    width: 100%;
+    justify-self: stretch;
+  }
+}
+
+.browse-grid .skill-card,
+.btn,
+.btn-secondary,
+.btn-tertiary {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.btn:not(.btn-secondary):not(.btn-tertiary) {
+  background: var(--primary);
+  color: var(--primary-ink);
+}
+
+.btn:not(.btn-secondary):not(.btn-tertiary):hover {
+  background: var(--primary-hover);
+}
+
+.skill-card__actions .save-btn.is-saved {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+body,
+html.dark body,
+body.dark {
+  background-attachment: scroll;
 }

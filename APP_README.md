@@ -10,7 +10,7 @@ Skillex helps people teach what they know, learn from others, and make progress 
 - **Learn** one lesson at a time through focused Learn, Explore, Practice, Check, and Finish steps. Course and lesson progress are visible, and you can return to the course outline at any time.
 - **Save** skills and individual lessons to return to them later.
 - **Request account access**; account creation is currently managed by the Skillex team.
-- The team reviews access requests. After submitting, the app opens a selectable request-status page beside Home in the navigation. It shows pending, approved, invited, and completed states; applicants can update their email or start another request. Approved users receive a Supabase invitation and set a password before entering the app.
+- The team reviews access requests. After submitting, the app opens a selectable request-status page beside Home in the navigation. It shows pending, approved, invited, and completed states; applicants can update their email or start another request. If approved, applicants should expect an invitation email from Supabase. They accept it, create a password, and set their profile name before entering the app.
 - **Forgot password?** on Login sends a secure reset link. Signed-in users can change a password after confirming the current password or request a reset email from Settings.
 - **Create a profile** with your learning and teaching goals to discover peers after access is granted.
 - **Request an exchange** with a member and manage the request from the exchange area.
@@ -27,8 +27,8 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 
 - Supabase Auth manages account sessions and confirmation links.
 - Profiles, goals, saved skills, lesson progress, and exchange requests are stored in Postgres.
-- Exchange conversations and read receipts are stored in `swap_messages`; row-level security limits access to the two request participants. Sending is allowed while the exchange is accepted.
-- Avatar files are stored in a private bucket and served with expiring signed URLs.
+- Exchange conversations and read receipts are stored in `swap_messages`; row-level security limits access to the two request participants. Sending is allowed while the exchange is accepted. Members can hide chats or individual messages for themselves, unsend their own messages within 15 minutes, block new messages and exchange requests, and submit private reports for owner review. No automatic message purging is configured.
+- Avatar files are stored in a private bucket, resized to at most 512 pixels, encoded as WebP when supported, and served with expiring signed URLs.
 - Lesson curriculum is loaded from the `skills.course_content` records. The migration set includes both the full skill seed and curated authored lessons.
 - The browser keeps an application cache for responsive startup. Authenticated startup replaces private learning data with the signed-in account's server copy.
 - Public sign-up is disabled in the dedicated Skillex Supabase project. The access-request page stores its request in the private Supabase table and never creates an account. The owner reviews and invites approved users from the unlinked owner dashboard; invitees complete setup at `complete-profile.html`.
@@ -43,14 +43,14 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 
 ## Release checklist
 
-1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql`, `20261115120000_support_custom_swap_skills.sql`, and `20261225202800_in_site_messages.sql`.
+1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql`, `20261115120000_support_custom_swap_skills.sql`, `20261225202800_in_site_messages.sql`, and `20261225220000_message_safety_controls.sql`.
 2. Verify the app's public Supabase URL and publishable key match that project.
 3. Set the Supabase Auth Site URL to `https://skillex-hydev.netlify.app` and allow that origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs.
 4. Keep public sign-up disabled and email confirmation enabled. Configure custom SMTP and branded invite/reset templates. Verify an owner-issued invitation, account completion, sign-in, password recovery, password change, and sign-out.
 5. Set the server-side Supabase and owner environment variables. Configure Gmail OAuth variables for Contact. Deploy and verify the `access-requests`, `admin`, `contact`, and `public-content` Functions without exposing secrets.
-6. With two controlled accounts, test request acceptance, automatic chat opening, participant-only message access, message sending/read receipts, and the requester's acceptance notification. Also test profile edits, skill goals, avatar upload, settings, data backup import/export, saved content, and learning progress.
+6. With two controlled accounts, test request acceptance, automatic chat opening, participant-only message access, message sending/read receipts, received-message toasts, private chat/message hiding, the 15-minute unsend window, block enforcement, private reports, and the requester's acceptance notification. Also test profile edits, skill goals, compressed avatar upload, settings, data backup import/export, saved content, and learning progress.
 7. Run `node --test tests/*.test.cjs` and the syntax checks in the root [README](README.md). Check skeletons, route transitions, legal-page back links, and responsive layouts at mobile and desktop widths.
 8. Deploy only after the backend checks pass, then verify the hosted origin, page metadata, icons, and responsive layouts.
-9. Verify the site in Google Search Console, submit `https://skillex-hydev.netlify.app/sitemap.xml`, and request indexing for the homepage and privacy policy.
+9. Verify `robots.txt`, the public-only `sitemap.xml`, course-specific canonical metadata, and Google Tag Manager on the deployed site. Submit `https://skillex-hydev.netlify.app/sitemap.xml` in Google Search Console; private and form pages should remain excluded from indexing and GTM.
 
 Search engines and social platforms decide how and when indexed pages appear; a correct favicon and structured metadata improve readiness but cannot guarantee a particular search-result treatment.

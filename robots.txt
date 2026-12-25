@@ -1,3 +1,4 @@
+# Allow crawlers to read public pages and their page-level noindex directives.
 User-agent: *
 Allow: /
 

@@ -19,6 +19,7 @@
     members: [],
     memberPage: 1,
     moderationPosts: [],
+    messageReports: [],
     announcements: [],
     pages: [],
     pageFields: []
@@ -91,6 +92,7 @@
     state.members = [];
     state.memberPage = 1;
     state.moderationPosts = [];
+    state.messageReports = [];
     state.announcements = [];
     state.pages = [];
     state.pageFields = [];
@@ -103,6 +105,7 @@
       "admin-requests",
       "admin-members",
       "admin-moderation",
+      "admin-message-reports",
       "admin-announcements",
       "admin-pages",
       "admin-page-fields"
@@ -420,6 +423,43 @@
     }) : [element("p", "admin-empty-state", "There are no discussion posts to review.")]));
   }
 
+  function renderMessageReports() {
+    const container = byId("admin-message-reports");
+    const reasonLabels = {
+      harassment: "Harassment or abusive behavior",
+      spam: "Spam or unwanted messages",
+      scam: "Scam or impersonation",
+      unsafe: "Safety concern",
+      other: "Other"
+    };
+    container.replaceChildren(...(state.messageReports.length ? state.messageReports.map((report) => {
+      const card = element("article", "admin-record");
+      const heading = element("div", "admin-record__heading");
+      heading.append(element("h3", "", reasonLabels[report.reason] || "Member report"));
+      heading.append(element("span", `admin-status admin-status--${report.status === "dismissed" ? "declined" : report.status === "resolved" ? "completed" : "pending"}`,
+        report.status.replace("_", " ")));
+      card.append(heading);
+      card.append(element("p", "admin-record__meta",
+        `Reported by ${report.reporter_name} · About ${report.reported_name} · ${report.created_at ? new Date(report.created_at).toLocaleString() : "Date unavailable"}`));
+      if (report.reported_message_body) {
+        card.append(element("p", "admin-record__body", `Reported message: ${report.reported_message_body}`));
+      }
+      if (report.details) card.append(element("p", "admin-record__body", report.details));
+      const actions = element("div", "admin-actions");
+      if (report.status === "new") {
+        actions.append(actionButton("review-message-report", report.id, "Start review", "btn-secondary"));
+      }
+      if (report.status === "new" || report.status === "in_review") {
+        actions.append(actionButton("resolve-message-report", report.id, "Resolve"));
+        actions.append(actionButton("dismiss-message-report", report.id, "Dismiss", "btn-danger"));
+      } else {
+        actions.append(actionButton("reopen-message-report", report.id, "Reopen", "btn-secondary"));
+      }
+      card.append(actions);
+      return card;
+    }) : [element("p", "admin-empty-state", "There are no member reports to review.")]));
+  }
+
   function announcementCard(item) {
     const card = element("article", "admin-record");
     const heading = element("div", "admin-record__heading");
@@ -588,6 +628,7 @@
       loadResource("requests", (result) => { state.requests = result.requests; renderRequests(); }, byId("admin-requests"), generation),
       loadMembers(1, generation),
       loadResource("moderation", (result) => { state.moderationPosts = result.posts; renderModeration(); }, byId("admin-moderation"), generation),
+      loadResource("message-reports", (result) => { state.messageReports = result.reports; renderMessageReports(); }, byId("admin-message-reports"), generation),
       loadResource("announcements", (result) => { state.announcements = result.announcements; renderAnnouncements(); }, byId("admin-announcements"), generation),
       loadResource("pages", (result) => { state.pages = result.pages; renderPages(); }, byId("admin-pages"), generation)
     ]);
@@ -701,6 +742,10 @@
           "moderate-publish": { action: "moderate-post", postId: id, status: "published" },
           "moderate-hide": { action: "moderate-post", postId: id, status: "hidden" },
           "moderate-remove": { action: "moderate-post", postId: id, status: "removed" },
+          "review-message-report": { action: "update-message-report", reportId: id, status: "in_review" },
+          "resolve-message-report": { action: "update-message-report", reportId: id, status: "resolved" },
+          "dismiss-message-report": { action: "update-message-report", reportId: id, status: "dismissed" },
+          "reopen-message-report": { action: "update-message-report", reportId: id, status: "new" },
           "delete-announcement": { action: "delete-announcement", id }
         }[action];
         if (actionBody) await runAction(button, actionBody, "Changes saved.");

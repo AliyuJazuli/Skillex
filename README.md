@@ -40,6 +40,12 @@ Skillex separates public presentation, authenticated data access, and privileged
 
 The invitation lifecycle is `pending` → `approved` → `invited` → `completed`. Public visitors can browse courses and request access, but public account creation is disabled. See [APP_README.md](APP_README.md) for user behavior, data handling, and release checks.
 
+## Search visibility and analytics
+
+`robots.txt` permits crawler access and points to `sitemap.xml`. The sitemap lists the public home, discovery, community, contact, legal, and individual course URLs; login, invitation, account, messaging, settings, and owner pages are excluded and retain page-level `noindex` directives. Keep canonical links on the deployed `https://skillex-hydev.netlify.app` origin when adding or renaming pages. Course detail pages update their canonical, title, and social metadata for the selected course.
+
+Google Tag Manager container `GTM-WSQ8XHPK` is bootstrapped on public learning and information pages only. Contact/request forms and account or owner pages are excluded. GTM needs a published tag in the Google Tag Manager workspace before it sends analytics; do not configure tags to capture form values, account details, messages, or learning records. If enabling analytics, review consent and retention settings for the audiences and regions served. After deployment, check `robots.txt` and `sitemap.xml`, then submit the sitemap in Google Search Console. Crawling and indexing decisions remain with search engines.
+
 ## Application behavior
 
 Public visitors can browse course information and submit an access request; the request form does not create an account. The owner reviews requests and sends Supabase Auth invitations from a private, unlinked dashboard. That dashboard also manages members, community moderation, announcements, and mapped text fields on public pages. Page navigation uses `js/navigation.js`; `js/page-skeleton.js` displays a page-shaped skeleton until the app is ready, and `js/script.js` initializes the current page. Page content animates in after loading. The app supports system, light, and dark appearance preferences.
@@ -62,8 +68,9 @@ The SQL migrations in `supabase/migrations/` must be run, in filename order, aga
 6. `20261114170000_force_row_level_security.sql`
 7. `20261115120000_support_custom_swap_skills.sql`
 8. `20261225202800_in_site_messages.sql`
+9. `20261225220000_message_safety_controls.sql`
 
-The first migration creates the schema, storage bucket, and row-level security policies. The second adds learning fields and all 17 catalog entries. The third adds authored lesson material. The fourth creates the private invitation-request table. The fifth adds shared community posts and owner-managed site pages and announcements. The sixth forces row-level security on application data tables. The seventh adds custom skill fields to existing profile-skill and exchange-request records. The eighth adds participant-only exchange messages, read receipts, and acceptance notifications, and enables Realtime when the project has the standard Supabase publication. The Messages page also refreshes periodically as a fallback. Apply migrations in filename order; do not run them against another Supabase project.
+The first migration creates the schema, storage bucket, and row-level security policies. The second adds learning fields and all 17 catalog entries. The third adds authored lesson material. The fourth creates the private invitation-request table. The fifth adds shared community posts and owner-managed site pages and announcements. The sixth forces row-level security on application data tables. The seventh adds custom skill fields to existing profile-skill and exchange-request records. The eighth adds participant-only exchange messages, read receipts, and acceptance notifications, and enables Realtime when the project has the standard Supabase publication. The ninth adds per-user chat and message hiding, timed unsending, blocking, and private reports. The Messages page also refreshes periodically as a fallback. Apply migrations in filename order; do not run them against another Supabase project.
 
 In Supabase Auth settings, keep the email provider enabled, **disable public sign-ups**, set the Site URL to the deployed site, and allow the site origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs. Keep email confirmation enabled. The owner account must exist in Supabase Auth and its email must match the server-side `ADMIN_EMAIL`.
 

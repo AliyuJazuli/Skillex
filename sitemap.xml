@@ -22,6 +22,54 @@
     <loc>https://skillex-hydev.netlify.app/terms.html</loc>
   </url>
   <url>
-    <loc>https://skillex-hydev.netlify.app/skill.html</loc>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=html-css</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=javascript</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=python</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=ai-automation</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=ai-prompt-engineering</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=uiux</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=graphic-design</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=photography</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=mathematics</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=public-speaking</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=video-editing</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=html</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=css</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=kotlin</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=mobile-app-development</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=entrepreneurship</loc>
+  </url>
+  <url>
+    <loc>https://skillex-hydev.netlify.app/skill.html?skill=communication-skills</loc>
   </url>
 </urlset>

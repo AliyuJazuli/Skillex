@@ -71,7 +71,7 @@
           </div>
           <label class="messages-search">
             <span class="visually-hidden">Search conversations</span>
-            <span aria-hidden="true">⌕</span>
+            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><circle cx="10.8" cy="10.8" r="6.4"></circle><path d="m16 16 4.1 4.1"></path></svg>
             <input id="messages-search" type="search" placeholder="Search people, skills, recent messages" autocomplete="off" />
           </label>
           <div id="messages-thread-list" class="messages-thread-list" aria-live="polite">
@@ -95,6 +95,16 @@
                 <p id="messages-peer-subtitle"></p>
               </div>
               <span id="messages-request-status" class="messages-status"></span>
+              <details class="messages-actions">
+                <summary aria-label="Conversation options" title="Conversation options">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><circle cx="5" cy="12" r="1.5"></circle><circle cx="12" cy="12" r="1.5"></circle><circle cx="19" cy="12" r="1.5"></circle></svg>
+                </summary>
+                <div class="messages-actions__menu">
+                  <button type="button" data-conversation-action="hide">Delete conversation</button>
+                  <button type="button" data-conversation-action="block">Block member</button>
+                  <button type="button" data-conversation-action="report">Report member</button>
+                </div>
+              </details>
             </header>
             <div id="messages-exchange-context" class="messages-exchange-context"></div>
             <div id="messages-thread" class="messages-thread" role="log" aria-live="polite" aria-relevant="additions text"></div>
@@ -109,6 +119,40 @@
       </section>
       <p id="messages-page-status" class="form-status" role="status" aria-live="polite"></p>
     </main>
+
+    <dialog id="messages-confirm-dialog" class="messages-dialog" aria-labelledby="messages-confirm-title" aria-describedby="messages-confirm-description">
+      <div class="messages-dialog__content">
+        <h2 id="messages-confirm-title"></h2>
+        <p id="messages-confirm-description"></p>
+        <div class="messages-dialog__actions">
+          <button class="btn btn-secondary btn-small" type="button" data-confirm-cancel>Cancel</button>
+          <button class="btn btn-small" type="button" data-confirm-accept></button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="messages-report-dialog" class="messages-dialog" aria-labelledby="messages-report-title">
+      <form id="messages-report-form" class="messages-dialog__content">
+        <h2 id="messages-report-title">Report this member</h2>
+        <p id="messages-report-description">Reports are private and sent to the Skillex moderation team.</p>
+        <label for="messages-report-reason">Why are you reporting this?</label>
+        <select id="messages-report-reason" name="reason" required>
+          <option value="">Choose a reason</option>
+          <option value="harassment">Harassment or abusive behavior</option>
+          <option value="spam">Spam or unwanted messages</option>
+          <option value="scam">Scam or impersonation</option>
+          <option value="unsafe">Safety concern</option>
+          <option value="other">Something else</option>
+        </select>
+        <label for="messages-report-details">Additional details <span>(optional)</span></label>
+        <textarea id="messages-report-details" name="details" rows="4" maxlength="1000" placeholder="Share relevant context without including passwords or sensitive information."></textarea>
+        <p id="messages-report-status" class="form-status" role="status" aria-live="polite"></p>
+        <div class="messages-dialog__actions">
+          <button class="btn btn-secondary btn-small" type="button" data-report-cancel>Cancel</button>
+          <button class="btn btn-small" type="submit">Send report</button>
+        </div>
+      </form>
+    </dialog>
 
     <footer class="site-footer">
       <div class="container footer-content">

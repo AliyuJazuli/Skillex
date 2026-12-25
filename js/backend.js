@@ -18,9 +18,18 @@ window.SkillexBackend = (() => {
         && /swap_messages/i.test(message);
       const messagingColumnsMissing = (code === "42703" || code === "PGRST204")
         && /(accepted_at|requester_acceptance_seen_at)/i.test(message);
+      const messagingSafetyRelationsMissing = (code === "42P01" || code === "PGRST205")
+        && /swap_(conversation_hides|message_hides|user_blocks|message_reports)/i.test(message);
       if (messagingRelationMissing || messagingColumnsMissing) {
         const migrationError = new Error(
           "In-site messaging is not set up yet. Apply supabase/migrations/20261225202800_in_site_messages.sql to the Skillex Supabase project."
+        );
+        migrationError.cause = result.error;
+        throw migrationError;
+      }
+      if (messagingSafetyRelationsMissing) {
+        const migrationError = new Error(
+          "Message safety controls are not set up yet. Apply supabase/migrations/20261225220000_message_safety_controls.sql to the Skillex Supabase project."
         );
         migrationError.cause = result.error;
         throw migrationError;
@@ -597,7 +606,14 @@ window.SkillexBackend = (() => {
       .eq("swap_request_id", requestId)
       .order("created_at", { ascending: false })
       .limit(limit));
-    return messages.reverse();
+    const messageIds = messages.map((message) => message.id);
+    const hiddenMessages = messageIds.length
+      ? throwIfError(await getClient().from("swap_message_hides")
+        .select("message_id")
+        .in("message_id", messageIds))
+      : [];
+    const hiddenIds = new Set(hiddenMessages.map((entry) => entry.message_id));
+    return messages.filter((message) => !hiddenIds.has(message.id)).reverse();
   }
 
   async function loadMessageInbox(userId, catalog) {
@@ -605,7 +621,14 @@ window.SkillexBackend = (() => {
       request.acceptedAt && ["accepted", "completed", "cancelled"].includes(request.status)
     );
     const db = getClient();
-    return Promise.all(requests.map(async (request) => {
+    const [hiddenConversations, blocks] = await Promise.all([
+      db.from("swap_conversation_hides").select("swap_request_id,hidden_at").eq("user_id", userId),
+      db.from("swap_user_blocks").select("blocked_user_id").eq("blocker_id", userId)
+    ]);
+    const hiddenAtByRequest = new Map(throwIfError(hiddenConversations)
+      .map((entry) => [entry.swap_request_id, Date.parse(entry.hidden_at)]));
+    const blockedUserIds = new Set(throwIfError(blocks).map((entry) => entry.blocked_user_id));
+    const conversations = await Promise.all(requests.map(async (request) => {
       const [latestMessages, unreadMessages] = await Promise.all([
         db.from("swap_messages")
           .select("id,swap_request_id,sender_id,body,created_at,read_at")
@@ -620,7 +643,28 @@ window.SkillexBackend = (() => {
       ]);
       const latest = throwIfError(latestMessages)[0] || null;
       const unreadCount = throwIfError(unreadMessages).length;
-      return { ...request, latestMessage: latest, unreadCount };
+      const hiddenAt = hiddenAtByRequest.get(request.id);
+      const latestActivity = Date.parse(latest?.created_at || request.acceptedAt || request.createdAt);
+      if (Number.isFinite(hiddenAt) && latestActivity <= hiddenAt) return null;
+      return {
+        ...request,
+        latestMessage: latest,
+        unreadCount,
+        blockedByMe: blockedUserIds.has(request.peerId)
+      };
+    }));
+    const latestMessageIds = conversations.flatMap((request) => request?.latestMessage?.id || []);
+    const hiddenLatestMessages = latestMessageIds.length
+      ? throwIfError(await db.from("swap_message_hides")
+        .select("message_id")
+        .in("message_id", latestMessageIds))
+      : [];
+    const hiddenLatestIds = new Set(hiddenLatestMessages.map((entry) => entry.message_id));
+    return conversations.filter(Boolean).map((request) => ({
+      ...request,
+      latestMessage: request.latestMessage && hiddenLatestIds.has(request.latestMessage.id)
+        ? { ...request.latestMessage, body: "Message hidden for you." }
+        : request.latestMessage
     }));
   }
 
@@ -646,6 +690,67 @@ window.SkillexBackend = (() => {
       .select("id"));
   }
 
+  async function hideSwapConversation(requestId, userId) {
+    if (!requestId || !userId) throw new Error("A signed-in participant is required to hide this conversation.");
+    return throwIfError(await getClient().from("swap_conversation_hides")
+      .upsert({ swap_request_id: requestId, user_id: userId, hidden_at: new Date().toISOString() })
+      .select("swap_request_id")
+      .single());
+  }
+
+  async function hideSwapMessage(messageId, userId) {
+    if (!messageId || !userId) throw new Error("A signed-in participant is required to hide this message.");
+    return throwIfError(await getClient().from("swap_message_hides")
+      .insert({ message_id: messageId, user_id: userId })
+      .select("message_id")
+      .single());
+  }
+
+  async function unsendSwapMessage(messageId, senderId) {
+    if (!messageId || !senderId) throw new Error("A signed-in sender is required to unsend this message.");
+    return throwIfError(await getClient().from("swap_messages")
+      .delete()
+      .eq("id", messageId)
+      .eq("sender_id", senderId)
+      .select("id")
+      .single());
+  }
+
+  async function setSwapUserBlock(blockerId, blockedUserId, blocked) {
+    if (!blockerId || !blockedUserId || blockerId === blockedUserId) {
+      throw new Error("Choose a valid member to block.");
+    }
+    const query = getClient().from("swap_user_blocks");
+    if (blocked) {
+      return throwIfError(await query.insert({
+        blocker_id: blockerId,
+        blocked_user_id: blockedUserId
+      }).select("blocked_user_id").single());
+    }
+    return throwIfError(await query.delete()
+      .eq("blocker_id", blockerId)
+      .eq("blocked_user_id", blockedUserId)
+      .select("blocked_user_id"));
+  }
+
+  async function reportSwapUser(report) {
+    const reasons = new Set(["harassment", "spam", "scam", "unsafe", "other"]);
+    const details = String(report?.details || "").trim();
+    if (!report?.reporterId || !report?.reportedUserId || !report?.requestId
+      || report.reporterId === report.reportedUserId || !reasons.has(report.reason)
+      || details.length > 1000) {
+      throw new Error("Choose a valid report reason and keep extra details under 1,000 characters.");
+    }
+    return throwIfError(await getClient().from("swap_message_reports").insert({
+      reporter_id: report.reporterId,
+      reported_user_id: report.reportedUserId,
+      swap_request_id: report.requestId,
+      message_id: report.messageId || null,
+      reason: report.reason,
+      details: details || null
+    }).select("id").single());
+  }
+
   async function loadUnreadMessageCount(userId) {
     if (!userId) return 0;
     const messages = throwIfError(await getClient().from("swap_messages")
@@ -667,7 +772,13 @@ window.SkillexBackend = (() => {
         schema: "public",
         table: "swap_messages",
         filter: `swap_request_id=eq.${requestId}`
-      }, (payload) => onMessage(payload.new));
+      }, (payload) => onMessage(payload.new, "INSERT"));
+      channel = channel.on("postgres_changes", {
+        event: "DELETE",
+        schema: "public",
+        table: "swap_messages",
+        filter: `swap_request_id=eq.${requestId}`
+      }, (payload) => onMessage(payload.old, "DELETE"));
     });
     channel.subscribe((status) => onStatus?.(status));
     return () => {
@@ -676,12 +787,41 @@ window.SkillexBackend = (() => {
     };
   }
 
+  async function compressAvatar(file) {
+    if (typeof createImageBitmap !== "function" || typeof document === "undefined") return file;
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      throw new Error("This image could not be processed. Choose a different PNG, JPEG, or WebP image.");
+    }
+    if (bitmap.width <= 512 && bitmap.height <= 512 && file.type === "image/webp" && file.size <= 350 * 1024) {
+      bitmap.close?.();
+      return file;
+    }
+    const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) {
+      bitmap.close?.();
+      throw new Error("This browser could not prepare the profile photo. Try a different image.");
+    }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const compressed = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 0.82));
+    if (!compressed || compressed.type !== "image/webp" || compressed.size >= file.size) return file;
+    return new File([compressed], "profile-photo.webp", { type: "image/webp", lastModified: Date.now() });
+  }
+
   async function uploadAvatar(userId, file, oldPath) {
     const db = getClient();
-    const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+    const uploadFile = await compressAvatar(file);
+    const extension = uploadFile.type === "image/png" ? "png" : uploadFile.type === "image/webp" ? "webp" : "jpg";
     const path = `${userId}/${crypto.randomUUID()}.${extension}`;
-    throwIfError(await db.storage.from("avatars").upload(path, file, {
-      contentType: file.type,
+    throwIfError(await db.storage.from("avatars").upload(path, uploadFile, {
+      contentType: uploadFile.type,
       upsert: false
     }));
     throwIfError(await db.from("profiles").update({ avatar_path: path }).eq("id", userId));
@@ -725,6 +865,11 @@ window.SkillexBackend = (() => {
     loadMessageInbox,
     sendSwapMessage,
     markSwapMessagesRead,
+    hideSwapConversation,
+    hideSwapMessage,
+    unsendSwapMessage,
+    setSwapUserBlock,
+    reportSwapUser,
     loadUnreadMessageCount,
     subscribeToSwapMessages,
     uploadAvatar,

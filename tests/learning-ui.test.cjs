@@ -138,18 +138,20 @@ test("course units preserve every authored lesson while grouping it into five un
   assert.ok(units.every((unit) => unit.lessons.length > 0));
 });
 
-test("every catalog skill has tool-based practice and a concrete mini project", () => {
+test("every catalog skill has lesson-specific tool-based practice and a concrete mini project", () => {
   const guidesSource = appSource.match(/const skillTeachingGuides = \{[\s\S]*?\n\};/)?.[0];
   const activitiesSource = appSource.match(/const coursePracticeActivities = \{[\s\S]*?\n\};/)?.[0];
+  const catalogSource = appSource.match(/const skillCatalog = (\[[\s\S]*?\n\]);/)?.[1];
   const enrichSource = appSource.match(/function enrichLesson\(skill, lesson, index, allLessons\) \{[\s\S]*?\n\}\n\nconst courseLessonPlans/)?.[0]
     ?.replace(/\n\nconst courseLessonPlans$/, "");
   assert.ok(guidesSource, "every course should have a teaching guide");
   assert.ok(activitiesSource, "generated courses should have tailored practical tasks");
+  assert.ok(catalogSource, "authored courses should be available for practice checks");
   assert.ok(enrichSource, "course lessons should be enriched with hands-on work");
 
   const context = {};
   vm.runInNewContext(
-    `${guidesSource}\n${activitiesSource}\n${enrichSource}\nthis.skillTeachingGuides = skillTeachingGuides;\nthis.coursePracticeActivities = coursePracticeActivities;\nthis.enrichLesson = enrichLesson;`,
+    `const skillCatalog = ${catalogSource};\n${guidesSource}\n${activitiesSource}\n${enrichSource}\nthis.skillCatalog = skillCatalog;\nthis.skillTeachingGuides = skillTeachingGuides;\nthis.coursePracticeActivities = coursePracticeActivities;\nthis.enrichLesson = enrichLesson;`,
     context
   );
 
@@ -191,28 +193,145 @@ test("every catalog skill has tool-based practice and a concrete mini project", 
     assert.match(generatedLesson.miniProject, new RegExp(guide.project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.match(generatedLesson.miniProject, new RegExp(guide.output.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.doesNotMatch(generatedLesson.miniProject, /solves a real student problem/);
+    assert.equal(generatedLesson.steps, undefined);
     if (context.coursePracticeActivities[title]) {
-      assert.match(generatedLesson.interactive, new RegExp(context.coursePracticeActivities[title][0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-      assert.notEqual(generatedLesson.exercises[0], `Complete a 20-minute ${title} drill`);
+      assert.equal(generatedLesson.exercises[0], context.coursePracticeActivities[title][0]);
+      assert.doesNotMatch(generatedLesson.interactive, new RegExp(context.coursePracticeActivities[title][0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    }
+  }
+
+  const generatedCourseTitles = expectedGeneratedCourses.filter((title) =>
+    !context.skillCatalog.some((skill) => skill.title === title)
+  );
+  const courses = expectedSkills.map((title) => {
+    const authored = context.skillCatalog.find((skill) => skill.title === title);
+    const lessons = authored?.lessonDetails?.length
+      ? authored.lessonDetails
+      : Array.from({ length: 6 }, (_, index) => ({
+          title: `Practice ${index + 1}`,
+          interactive: "Complete the exercise below, save your evidence, and bring one question to a peer swap session.",
+          exercises: [`Complete a 20-minute ${title} drill`],
+          miniProject: `Create a small ${title} project that solves a real student problem and share it for feedback.`
+        }));
+    return {
+      title,
+      lessons: lessons.map((lesson, index) => context.enrichLesson({ title }, lesson, index, lessons))
+    };
+  });
+
+  assert.deepEqual(generatedCourseTitles, expectedGeneratedCourses);
+  for (const course of courses) {
+    const exercises = course.lessons.flatMap((lesson) => lesson.exercises || [])
+      .map((exercise) => exercise.trim().toLowerCase());
+    assert.equal(new Set(exercises).size, exercises.length, `${course.title} should not repeat an exercise across lessons`);
+    const quickActivities = course.lessons.map((lesson) => lesson.interactive.trim().toLowerCase());
+    assert.equal(new Set(quickActivities).size, quickActivities.length, `${course.title} should give each lesson a different Try it activity`);
+    const projects = course.lessons.map((lesson) => lesson.miniProject.trim().toLowerCase());
+    assert.equal(new Set(projects).size, projects.length, `${course.title} should give each lesson a distinct project focus`);
+    for (const lesson of course.lessons) {
+      assert.ok(lesson.interactive, `${course.title} · ${lesson.title} should include a quick activity`);
+      assert.ok(lesson.exercises?.length, `${course.title} · ${lesson.title} should include practical exercises`);
+      assert.ok(
+        !lesson.exercises.some((exercise) => exercise.trim().toLowerCase() === lesson.interactive.trim().toLowerCase()),
+        `${course.title} · ${lesson.title} should not repeat its Try it activity in Practice`
+      );
     }
   }
 });
 
-test("remote course content keeps the locally enriched practical instructions", () => {
+test("remote authored practice remains authoritative while local practice fills gaps", () => {
   const mergeSource = appSource.match(/function mergeLocalCoursePractice\(content, localSkill\) \{[\s\S]*?\n\}/)?.[0];
-  assert.ok(mergeSource, "course hydration should preserve local practice content");
+  assert.ok(mergeSource, "course hydration should retain local practice fallbacks");
   const context = {};
   vm.runInNewContext(`${mergeSource}\nthis.mergeLocalCoursePractice = mergeLocalCoursePractice;`, context);
 
   const merged = context.mergeLocalCoursePractice(
-    { lessonDetails: [{ title: "Practice workflow", interactive: "Older task", exercises: ["Old exercise"], miniProject: "Old project", explanation: "Keep this authored explanation" }] },
+    { lessonDetails: [{ title: "Practice workflow", interactive: "Authored task", exercises: ["Authored exercise"], miniProject: "Authored project", explanation: "Keep this authored explanation" }] },
     { lessonDetails: [{ title: "Practice workflow", interactive: "Use Figma and test a prototype", exercises: ["Test with a peer"], miniProject: "Build and share the prototype" }] }
   );
 
-  assert.equal(merged.lessonDetails[0].interactive, "Use Figma and test a prototype");
-  assert.deepEqual(Array.from(merged.lessonDetails[0].exercises), ["Test with a peer"]);
-  assert.equal(merged.lessonDetails[0].miniProject, "Build and share the prototype");
+  assert.equal(merged.lessonDetails[0].interactive, "Authored task");
+  assert.deepEqual(Array.from(merged.lessonDetails[0].exercises), ["Authored exercise"]);
+  assert.equal(merged.lessonDetails[0].miniProject, "Authored project");
   assert.equal(merged.lessonDetails[0].explanation, "Keep this authored explanation");
+
+  const filled = context.mergeLocalCoursePractice(
+    { lessonDetails: [{ title: "Practice workflow", explanation: "Keep this explanation" }] },
+    { lessonDetails: [{ title: "Practice workflow", interactive: "Use Figma and test a prototype", exercises: ["Test with a peer"], miniProject: "Build and share the prototype" }] }
+  );
+  assert.equal(filled.lessonDetails[0].interactive, "Use Figma and test a prototype");
+  assert.deepEqual(Array.from(filled.lessonDetails[0].exercises), ["Test with a peer"]);
+  assert.equal(filled.lessonDetails[0].miniProject, "Build and share the prototype");
+  assert.equal(filled.lessonDetails[0].explanation, "Keep this explanation");
+});
+
+test("browse actions reflect progress and recommendations omit started and saved courses", () => {
+  const actionSource = appSource.match(/function getSkillBrowseActionLabel\(progress, progressPercent\) \{[\s\S]*?\n\}/)?.[0];
+  const hrefSource = appSource.match(/function getSkillLearningHref\(skill\) \{[\s\S]*?\n\}/)?.[0];
+  const recommendationsSource = appSource.match(/function computeRecommendations\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(actionSource);
+  assert.ok(hrefSource);
+  assert.ok(recommendationsSource);
+  assert.match(appSource, /const userDataPages = new Set\(\["browse\.html"/);
+  assert.match(appSource, /if \(pageAtStart === "browse\.html"\) window\.SkillexRefreshBrowse\?\.\(\);/);
+
+  const actionContext = {};
+  vm.runInNewContext(`${actionSource}\nthis.getSkillBrowseActionLabel = getSkillBrowseActionLabel;`, actionContext);
+  assert.equal(actionContext.getSkillBrowseActionLabel({ activeLesson: "Lesson 2" }, 20), "Continue learning");
+  assert.equal(actionContext.getSkillBrowseActionLabel({ completedLessons: ["Lesson 1"] }, 20), "Continue learning");
+  assert.equal(actionContext.getSkillBrowseActionLabel({ activeLesson: "" }, 100), "Review course");
+  assert.equal(actionContext.getSkillBrowseActionLabel({}, 0), "Start learning");
+
+  const hrefContext = { getSkillProgress: () => ({ activeLesson: "Lesson 2 / Review" }) };
+  vm.runInNewContext(`${hrefSource}\nthis.getSkillLearningHref = getSkillLearningHref;`, hrefContext);
+  assert.equal(
+    hrefContext.getSkillLearningHref({ id: "html", lessons: ["Lesson 1"] }),
+    "skill.html?skill=html&lesson=Lesson%202%20%2F%20Review"
+  );
+
+  const catalog = [
+    { id: "started", category: "Design" },
+    { id: "saved", category: "Design" },
+    { id: "fresh", category: "Design" },
+    { id: "completed", category: "Design" }
+  ];
+  const progress = {
+    started: { activeLesson: "Lesson 2", completedLessons: [] },
+    completed: { completedLessons: ["Lesson 1"] }
+  };
+  const percentages = { started: 20, saved: 0, fresh: 0, completed: 100 };
+  const recommendationsContext = {
+    skillCatalog: catalog,
+    getSkillProgressMap: () => progress,
+    getSkillProgressPercent: (skillId) => percentages[skillId] || 0,
+    getSavedSkills: () => ["saved"],
+    getSkillById: (skillId) => catalog.find((skill) => skill.id === skillId)
+  };
+  vm.runInNewContext(`${recommendationsSource}\nthis.computeRecommendations = computeRecommendations;`, recommendationsContext);
+  assert.deepEqual(
+    Array.from(recommendationsContext.computeRecommendations()).map((skill) => skill.id),
+    ["fresh"]
+  );
+});
+
+test("duplicate username errors give actionable feedback", () => {
+  const errorSource = appSource.match(/function getUserFacingError\(error, fallback\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(errorSource);
+  const context = { navigator: { onLine: true }, TypeError };
+  vm.runInNewContext(`${errorSource}\nthis.getUserFacingError = getUserFacingError;`, context);
+
+  assert.equal(
+    context.getUserFacingError({
+      code: "23505",
+      message: "duplicate key value violates unique constraint profiles_username_key",
+      details: "Key (username)=(learner) already exists."
+    }, "Try again."),
+    "That username is already in use. Choose a different username."
+  );
+  assert.equal(
+    context.getUserFacingError({ code: "23505", message: "duplicate key value" }, "Try again."),
+    "That value is already in use. Choose a different one."
+  );
 });
 
 test("mobile lesson layout hides the browser scrollbar without disabling scrolling", () => {
@@ -234,4 +353,9 @@ test("skill detail switches to one column before curriculum level labels overflo
   const styles = fs.readFileSync(path.join(__dirname, "..", "css", "style.css"), "utf8");
 
   assert.match(styles, /@media \(max-width: 1100px\) \{\s*\.skill-detail-grid \{\s*grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(styles, /@media \(max-width: 760px\) \{\s*\.course-unit__header \{\s*grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(styles, /\.btn:not\(\.btn-secondary\):not\(\.btn-tertiary\) \{\s*background: var\(--primary\);\s*color: var\(--primary-ink\);/);
+  assert.match(styles, /background-attachment: scroll;/);
+  const courseUnitStyles = styles.match(/\.course-unit \{[^}]*\}/g) || [];
+  assert.ok(courseUnitStyles.every((rule) => !rule.includes("backdrop-filter: blur")));
 });

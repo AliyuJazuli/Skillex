@@ -54,12 +54,12 @@
       <section class="auth-card">
         <p class="eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Invitation setup eyebrow">You’re invited</p>
         <h1 data-cms-key="hero-title" data-cms-label="Invitation setup heading">Finish setting up your account</h1>
-        <p data-cms-key="hero-description" data-cms-label="Invitation setup description">Choose a password to secure your account. Confirming your profile name is optional; you can add a bio, photo, and skill goals later.</p>
+        <p data-cms-key="hero-description" data-cms-label="Invitation setup description">Set your profile name and choose a password to finish creating your Skillex account. You can add a bio, photo, and skill goals later.</p>
         <p class="form-status" id="complete-invitation-account" role="status" aria-live="polite" hidden></p>
         <form class="contact-form auth-form" id="complete-invitation-form">
           <label>
-            Profile name (optional)
-            <input type="text" name="name" autocomplete="name" maxlength="80" />
+            Profile name
+            <input type="text" name="name" autocomplete="name" maxlength="80" required />
           </label>
           <div class="password-field">
             <label for="invitation-new-password">New password</label>
