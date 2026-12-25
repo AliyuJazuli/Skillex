@@ -1933,7 +1933,7 @@ a:focus, button:focus, .lesson-link:focus{outline:3px solid color-mix(in srgb, v
 .messages-dialog__actions button[data-danger="true"] { background: var(--danger, #b42318); color: #fff; }
 .messages-back { display: none; padding: .35rem .5rem; border: 0; background: transparent; color: var(--primary); font: inherit; font-weight: 800; cursor: pointer; }
 .messages-back:hover { text-decoration: underline; }
-.messages-page-status { margin-top: .75rem; }
+.messages-page-status { margin-top: .75rem; overflow-wrap: anywhere; }
 .page-skeleton__messages { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.5fr); gap: 1rem; }
 .page-skeleton__messages > * { min-height: 24rem; }
 

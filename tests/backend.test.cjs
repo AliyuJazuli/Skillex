@@ -435,7 +435,7 @@ test("missing messaging migration reports its exact setup step", async () => {
   );
 });
 
-test("missing message-safety migration reports its exact setup step", async () => {
+test("missing message-safety migration reports a clear user-facing problem", async () => {
   const { client } = createQueryClient({
     swap_requests: { select: { data: [], error: null } },
     swap_conversation_hides: {
@@ -449,7 +449,15 @@ test("missing message-safety migration reports its exact setup step", async () =
 
   await assert.rejects(
     backend.loadMessageInbox("member-id", []),
-    /20261225220000_message_safety_controls\.sql/
+    (error) => {
+      assert.equal(
+        error.message,
+        "Messaging is temporarily unavailable because safety controls are not fully set up. Please try again later."
+      );
+      assert.match(error.cause.message, /swap_conversation_hides/);
+      assert.doesNotMatch(error.message, /20261225220000|supabase\/migrations/);
+      return true;
+    }
   );
 });
 
@@ -496,6 +504,9 @@ test("message safety controls keep deletes private, limit unsend, and block new 
   assert.match(app, /backend\.reportSwapUser/);
   assert.match(page, /messages-report-dialog/);
   assert.match(page, /messages-confirm-dialog/);
+  assert.ok(page.indexOf('id="messages-page-status"') < page.indexOf("</aside>"));
+  assert.match(styles, /\.messages-page-status \{[^}]*overflow-wrap: anywhere;/);
+  assert.match(app, /pageStatus\.textContent = getUserFacingError\(error, "We couldn’t load your conversations\. Refresh and try again\."\);\s*list\.replaceChildren\(\);/);
   assert.match(styles, /\.messages-search \{[^}]*flex-direction: row/);
 });
 
@@ -1543,6 +1554,9 @@ test("backend and connectivity errors are translated into clear user-facing guid
   const message = context.getUserFacingError(schemaError, "Try again.");
   assert.equal(message, "This feature is temporarily unavailable while Skillex updates its data setup. Please try again later.");
   assert.doesNotMatch(message, /profile_skills|custom_skill|42703/);
+
+  const safetyError = new Error("Messaging is temporarily unavailable because safety controls are not fully set up. Please try again later.");
+  assert.equal(context.getUserFacingError(safetyError, "Try again."), safetyError.message);
 
   context.navigator.onLine = false;
   assert.equal(

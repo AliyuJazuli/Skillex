@@ -94,7 +94,7 @@ function getUserFacingError(error, fallback) {
     /^the backup contains invalid/,
     /^this custom skill/,
     /^in-site messaging is not set up yet/,
-    /^message safety controls are not set up yet/,
+    /^messaging is temporarily unavailable because safety controls are not fully set up/,
     /^write a message before sending it/,
     /^messages must be 2,000 characters or fewer/,
     /^this member does not accept new exchange requests/,
@@ -5577,7 +5577,7 @@ function initializeMessagesPage() {
     if (!alive) return;
     console.error("Could not load Skillex conversations:", error);
     pageStatus.textContent = getUserFacingError(error, "We couldn’t load your conversations. Refresh and try again.");
-    list.innerHTML = `<p class="messages-list-empty">${escapeHTML(pageStatus.textContent)}</p>`;
+    list.replaceChildren();
   }).finally(() => {
     if (alive) layout.removeAttribute("aria-busy");
   });

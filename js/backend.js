@@ -29,7 +29,7 @@ window.SkillexBackend = (() => {
       }
       if (messagingSafetyRelationsMissing) {
         const migrationError = new Error(
-          "Message safety controls are not set up yet. Apply supabase/migrations/20261225220000_message_safety_controls.sql to the Skillex Supabase project."
+          "Messaging is temporarily unavailable because safety controls are not fully set up. Please try again later."
         );
         migrationError.cause = result.error;
         throw migrationError;
