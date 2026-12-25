@@ -41,7 +41,7 @@ The invitation lifecycle is `pending` → `approved` → `invited` → `complete
 
 ## Application behavior
 
-Public visitors can browse course information and submit an access request; the request form does not create an account. The owner reviews requests and sends Supabase Auth invitations from the unlinked `/admin.html` dashboard. That dashboard also manages members, community moderation, announcements, and mapped text fields on public pages. Page navigation uses `js/navigation.js`; `js/page-skeleton.js` displays a page-shaped skeleton until the app is ready, and `js/script.js` initializes the current page. Page content animates in after loading. The app supports system, light, and dark appearance preferences.
+Public visitors can browse course information and submit an access request; the request form does not create an account. The owner reviews requests and sends Supabase Auth invitations from a private, unlinked dashboard. That dashboard also manages members, community moderation, announcements, and mapped text fields on public pages. Page navigation uses `js/navigation.js`; `js/page-skeleton.js` displays a page-shaped skeleton until the app is ready, and `js/script.js` initializes the current page. Page content animates in after loading. The app supports system, light, and dark appearance preferences.
 
 The in-app lesson experience presents one step at a time—Learn, Explore, Practice, Check, and Finish—with course and lesson progress, notes, and completion tracking. Some courses use a generic fallback lesson path when authored course material is not available. See [APP_README.md](APP_README.md) for account behavior, data handling, and release checks.
 
@@ -58,8 +58,10 @@ The SQL migrations in `supabase/migrations/` must be run, in filename order, aga
 3. `20261110230000_curated_course_content.sql`
 4. `20261113170000_access_requests.sql`
 5. `20261113221400_admin_dashboard.sql`
+6. `20261114170000_force_row_level_security.sql`
+7. `20261115120000_support_custom_swap_skills.sql`
 
-The first migration creates the schema, storage bucket, and row-level security policies. The second adds learning fields and all 17 catalog entries. The third adds authored lesson material. The fourth creates the private invitation-request table. The fifth adds shared community posts and owner-managed site pages and announcements. Do not run these migrations against another Supabase project.
+The first migration creates the schema, storage bucket, and row-level security policies. The second adds learning fields and all 17 catalog entries. The third adds authored lesson material. The fourth creates the private invitation-request table. The fifth adds shared community posts and owner-managed site pages and announcements. The sixth forces row-level security on application data tables. The seventh adds custom skill fields to existing profile-skill and exchange-request records. Do not run these migrations against another Supabase project.
 
 In Supabase Auth settings, keep the email provider enabled, **disable public sign-ups**, set the Site URL to the deployed site, and allow the site origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs. Keep email confirmation enabled. The owner account must exist in Supabase Auth and its email must match the server-side `ADMIN_EMAIL`.
 
@@ -69,7 +71,7 @@ Access requests and their statuses are stored in the private Supabase `access_re
 
 Contact messages go through `netlify/functions/contact.js` to the configured Gmail recipient and are not saved to the dashboard. Configure `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GMAIL_SENDER_EMAIL`, and `CONTACT_RECIPIENT_EMAIL` as private Function variables. Never commit secrets.
 
-The invitation flow is `pending` (“Verifying”) → `approved` → `invited` when Supabase accepts the invite → `completed` after password setup. The owner uses `/admin.html` to review requests and send invitations; the route is intentionally absent from public navigation, and every private API action requires server-side owner authorization. Published page text is limited to elements mapped with `data-cms-key` in the HTML; the editor cannot alter layout or markup. Published announcements and mapped text are read by `netlify/functions/public-content.js`. New discussion posts are shared with signed-in members and can be moderated in the dashboard. Existing browser-only posts are not migrated.
+The invitation flow is `pending` (“Verifying”) → `approved` → `invited` when Supabase accepts the invite → `completed` after password setup. The owner dashboard is intentionally absent from public navigation, and every private API action requires server-side owner authorization. Published page text is limited to elements mapped with `data-cms-key` in the HTML; the editor cannot alter layout or markup. Published announcements and mapped text are read by `netlify/functions/public-content.js`. New discussion posts are shared with signed-in members and can be moderated in the dashboard. Existing browser-only posts are not migrated.
 
 ## Tests
 
@@ -79,12 +81,14 @@ Run the dependency-free checks with:
 node --test tests/*.test.cjs
 node --check js/script.js
 node --check js/backend.js
+node --check js/app-lifecycle.js
+node --check js/settings-navigation.js
 node --check js/admin.js
 node --check netlify/functions/admin.js
 node --check netlify/functions/public-content.js
 ```
 
-See [APP_README.md](APP_README.md) for user-facing behavior, setup details, and release checks. Signed-in members can configure the system/light/dark appearance, install or update Skillex, change their password, and import or export account-bound learning data from `settings.html`. New visitors can request access at `signup.html`; that request is not an account creation.
+See [APP_README.md](APP_README.md) for user-facing behavior, setup details, and release checks. Signed-in members can configure appearance, exchange alerts, and reduced motion; install or update Skillex; manage backups, profile, password, and session; or delete their account from `settings.html`. New visitors can request access at `signup.html`; that request is not an account creation.
 
 ## Project structure
 

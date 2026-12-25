@@ -1,6 +1,7 @@
 (function (root) {
   function createLessonRenderer({
     getSkillLessonEntries,
+    groupLessonsIntoUnits,
     getSkillProgress,
     saveSkillProgress,
     isLessonBookmarked,
@@ -22,6 +23,10 @@
       const lessonEntries = getSkillLessonEntries(skill);
       const lessonIndex = lessonEntries.findIndex((entry) => entry.title === lessonTitle);
       const lessonEntry = lessonEntries[lessonIndex] || lessonEntries[0] || { title: lessonTitle, description: "" };
+      const courseUnits = typeof groupLessonsIntoUnits === "function"
+        ? groupLessonsIntoUnits(lessonEntries)
+        : lessonEntries.map((entry, index) => ({ number: index + 1, lessons: [entry] }));
+      const activeUnitIndex = courseUnits.findIndex((unit) => unit.lessons.some((entry) => entry.title === lessonEntry.title));
       if (activeLessonTitle !== lessonEntry.title) {
         activeLessonTitle = lessonEntry.title;
         activeStageIndex = 0;
@@ -31,7 +36,10 @@
       const progress = getSkillProgress(skill.id);
       const completedLessons = progress.completedLessons || [];
       const completedCount = lessonEntries.filter((entry) => completedLessons.includes(entry.title)).length;
-      const courseProgress = lessonEntries.length ? Math.round((completedCount / lessonEntries.length) * 100) : 0;
+      const completedUnitCount = courseUnits.filter((unit) =>
+        unit.lessons.length && unit.lessons.every((entry) => completedLessons.includes(entry.title))
+      ).length;
+      const courseProgress = courseUnits.length ? Math.round((completedUnitCount / courseUnits.length) * 100) : 0;
       const bookmarked = isLessonBookmarked(skill.id, lessonEntry.title);
       const introduction = lessonEntry.introduction || lessonEntry.description;
       const explanation = lessonEntry.simpleExplanation || lessonEntry.explanation;
@@ -78,7 +86,7 @@
             ${!lessonEntry.summary && !lessonEntry.memoryAid && !lessonEntry.revision ? "<p>Take a moment to review the idea and note one thing you want to remember.</p>" : ""}
           `
         }
-      ].filter((stage) => stage.label === "Learn" || stage.label === "Check" || stage.content.trim());
+      ];
 
       activeStageIndex = Math.min(activeStageIndex, stages.length - 1);
       const stage = stages[activeStageIndex];
@@ -92,12 +100,12 @@
           <div class="lesson-focus-top">
             <button class="lesson-outline-link" type="button" data-course-outline>← Course outline</button>
             <div class="lesson-focus-actions">
-              <span class="lesson-sequence">Lesson ${lessonIndex + 1} of ${lessonEntries.length}</span>
+              <span class="lesson-sequence">Unit ${Math.max(0, activeUnitIndex) + 1} of ${courseUnits.length} · Topic ${lessonIndex + 1} of ${lessonEntries.length}</span>
               <button class="lesson-save-button" id="bookmark-lesson-btn" type="button" aria-pressed="${bookmarked}">${bookmarked ? "Saved" : "Save lesson"}</button>
             </div>
           </div>
           <div class="lesson-course-progress">
-            <div class="lesson-progress-copy"><span>Course progress</span><strong>${courseProgress}% · ${completedCount} of ${lessonEntries.length} lessons</strong></div>
+            <div class="lesson-progress-copy"><span>Course progress</span><strong>${courseProgress}% · ${completedUnitCount} of ${courseUnits.length} units</strong><small>${completedCount} of ${lessonEntries.length} authored topics complete</small></div>
             <div class="progress-bar" role="progressbar" aria-label="Course progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${courseProgress}"><span style="width:${courseProgress}%"></span></div>
           </div>
           <header class="lesson-focus-heading">
@@ -106,7 +114,7 @@
             <p class="lesson-desc">${escapeHTML(lessonEntry.description || "")}</p>
           </header>
           <div class="lesson-stage-progress">
-            <div class="lesson-progress-copy"><span>Lesson progress</span><strong>${stageProgress}%</strong></div>
+            <div class="lesson-progress-copy"><span>Step ${activeStageIndex + 1} of ${stages.length}</span><strong>${stageProgress}%</strong></div>
             <div class="progress-bar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${stageProgress}"><span style="width:${stageProgress}%"></span></div>
           </div>
           <nav class="lesson-stage-nav" aria-label="Lesson steps">

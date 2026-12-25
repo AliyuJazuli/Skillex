@@ -5,6 +5,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "js", "modules", "learning-ui.js"), "utf8");
+const learningDataSource = fs.readFileSync(path.join(__dirname, "..", "js", "modules", "learning-data.js"), "utf8");
 
 test("lesson renderer keeps HTML examples and code in text contexts", () => {
   const lessonView = {
@@ -73,7 +74,7 @@ test("lesson renderer keeps HTML examples and code in text contexts", () => {
   });
 
   renderer.renderLessonContent({ id: "html-css" }, lesson.title);
-  assert.match(lessonView.innerHTML, /Lesson 1 of 1/);
+  assert.match(lessonView.innerHTML, /Unit 1 of 1 · Topic 1 of 1/);
   assert.match(lessonView.innerHTML, /Lesson progress/);
   assert.match(lessonView.innerHTML, /class="lesson-stage-content"/);
   assert.match(lessonView.innerHTML, /&lt;img src="image\.jpg"/);
@@ -114,7 +115,26 @@ test("lesson renderer omits empty content sections instead of showing blank head
   renderer.renderLessonContent({ id: "design" }, "Foundations");
 
   assert.match(lessonView.innerHTML, /Start with one useful idea/);
+  assert.equal([...lessonView.innerHTML.matchAll(/class="lesson-stage /g)].length, 5);
+  assert.match(lessonView.innerHTML, /Step 1 of 5/);
+  assert.match(lessonView.innerHTML, /aria-valuenow="20"/);
   assert.doesNotMatch(lessonView.innerHTML, /Why it matters|Visual example|Common mistakes|Mini project/);
+});
+
+test("course units preserve every authored lesson while grouping it into five units", () => {
+  const window = {};
+  vm.runInNewContext(learningDataSource, { window }, { filename: "learning-data.js" });
+  const engine = window.SkillSwapLearningData.createSkillCatalogEngine([]);
+  const lessons = Array.from({ length: 14 }, (_, index) => ({ title: `Topic ${index + 1}` }));
+  const units = engine.groupLessonsIntoUnits(lessons);
+
+  assert.equal(units.length, 5);
+  const groupedTitles = [];
+  Array.from(units).forEach((unit) => {
+    Array.from(unit.lessons).forEach((lesson) => groupedTitles.push(lesson.title));
+  });
+  assert.deepEqual(groupedTitles, lessons.map((lesson) => lesson.title));
+  assert.ok(units.every((unit) => unit.lessons.length > 0));
 });
 
 test("mobile lesson layout hides the browser scrollbar without disabling scrolling", () => {

@@ -69,7 +69,7 @@
     <script src="js/page-skeleton.js"></script>
     <header class="site-header">
       <nav class="navbar container">
-        <a href="index.html" class="logo">Skillex</a>
+        <span class="logo">Skillex</span>
 
         <button class="nav-toggle" aria-label="Toggle navigation" aria-expanded="false">
           <span></span>
@@ -99,8 +99,11 @@
 
       <section class="search-panel">
         <div class="search-controls">
-          <input type="search" class="skill-search" placeholder="Search skills like HTML, AI automation, design, photography..." />
-          <a href="swap.html" class="btn">Start a skill exchange</a>
+          <label class="skill-search-field" for="skill-search">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
+            <input type="search" id="skill-search" class="skill-search" aria-label="Search skills" placeholder="Search skills, topics, or categories..." />
+          </label>
+          <a href="swap.html" class="btn search-exchange-link">Start a skill exchange</a>
         </div>
 
         <div class="tag-row" role="list">
@@ -111,7 +114,9 @@
         </div>
       </section>
 
-      <section class="skills-grid browse-grid" id="skills-grid"></section>
+      <section class="skills-grid browse-grid" id="skills-grid" aria-busy="true">
+        <p class="browse-loading" role="status">Getting the skill catalog ready…</p>
+      </section>
 
       <section class="learning-panel" aria-live="polite">
         <div class="learning-panel__content">
@@ -121,7 +126,7 @@
         <div class="mentor-panel">
           <h3>Find peer matches</h3>
           <p>Sign in and add your skills to discover real Skillex members with shared interests.</p>
-          <a href="login.html" class="btn btn-small">Login to find peers</a>
+          <a href="login.html?reason=member-access&amp;feature=peer-matches&amp;returnTo=browse.html" class="btn btn-small">Login to find peers</a>
         </div>
       </section>
     </main>
@@ -129,11 +134,11 @@
     <footer class="site-footer">
       <div class="container footer-content">
         <div class="footer-brand">
-          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
+          <p class="footer-attribution">Skillex &mdash; A HYDEV product</p>
           <a class="footer-hydev" href="https://aliyujazuli.netlify.app/" aria-label="Visit Aliyu Muhammad Jazuli's website">
             <img src="assets/hydev-logo-tile.png" alt="" width="116" height="90" loading="lazy" decoding="async" />
           </a>
-          <p class="footer-attribution">Skillex &mdash; A HYDEV product</p>
+          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
         </div>
       </div>
     </footer>

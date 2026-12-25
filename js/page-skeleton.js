@@ -140,33 +140,13 @@
     return `${heading}${cardGrid(3)}`;
   };
 
-  function getCurrentPage() {
-    const pathname = window.location.pathname;
-    if (pathname.endsWith(".html")) return pathname.split("/").pop();
-
-    try {
-      const savedRoute = sessionStorage.getItem("skillex-current-route");
-      if (savedRoute) {
-        const savedPage = new URL(savedRoute, window.location.origin).pathname.split("/").pop();
-        if (pageTypes[savedPage]) return savedPage;
-      }
-    } catch (error) {
-      console.error("Could not read the initial Skillex page:", error);
-    }
-
-    const params = new URLSearchParams(window.location.search);
-    new URLSearchParams(window.location.hash.slice(1)).forEach((value, key) => params.set(key, value));
-    if (params.get("type") === "invite") return "complete-profile.html";
-    if (params.get("type") === "recovery") return "reset-password.html";
-    return "index.html";
-  }
-
   const skeleton = document.createElement("div");
   skeleton.className = "page-skeleton";
-  skeleton.dataset.visible = "true";
+  skeleton.dataset.visible = "false";
   skeleton.setAttribute("role", "status");
   skeleton.setAttribute("aria-live", "polite");
   skeleton.setAttribute("aria-label", "Loading page");
+  skeleton.setAttribute("aria-hidden", "true");
 
   skeleton.innerHTML = `
     <div class="page-skeleton__top" aria-hidden="true">
@@ -193,10 +173,12 @@
   }
 
   function hide() {
+    const wasVisible = skeleton.dataset.visible === "true";
     skeleton.dataset.visible = "false";
     skeleton.setAttribute("aria-hidden", "true");
     document.body.setAttribute("aria-busy", "false");
     delete document.body.dataset.pageLoading;
+    if (!wasVisible) return;
     document.body.classList.remove("page-entering");
     void document.body.offsetWidth;
     document.body.classList.add("page-entering");
@@ -204,5 +186,4 @@
   }
 
   window.SkillexPageSkeleton = { element: skeleton, show, hide };
-  show(getCurrentPage());
 })();

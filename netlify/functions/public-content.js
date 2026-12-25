@@ -10,8 +10,7 @@ const response = (statusCode, body) => ({
 async function supabaseRequest(config, pathname) {
   const result = await fetch(`${config.url}${pathname}`, {
     headers: {
-      apikey: config.serviceRoleKey,
-      Authorization: `Bearer ${config.serviceRoleKey}`
+      apikey: config.publishableKey
     }
   });
   if (!result.ok) {
@@ -26,13 +25,13 @@ exports.handler = async (event) => {
     return response(405, { error: "Use GET to load published site content." });
   }
   const url = process.env.SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    console.error("Published site content function is missing Supabase server configuration.");
+  const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !publishableKey) {
+    console.error("Published site content function is missing Supabase public configuration.");
     return response(503, { error: "Published site content is temporarily unavailable." });
   }
   try {
-    const config = { url: url.replace(/\/+$/, ""), serviceRoleKey };
+    const config = { url: url.replace(/\/+$/, ""), publishableKey };
     const resource = event.queryStringParameters?.resource || "announcements";
     if (resource === "page") {
       const pageKey = event.queryStringParameters?.page || "";

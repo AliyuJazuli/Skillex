@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Skillex | Where people exchange skills, share knowledge, and grow together.</title>
+    <title>Skillex | Where students exchange skills, share knowledge, and grow together.</title>
     <meta name="description" content="Skillex is a platform where people exchange skills, share knowledge, connect with others, and grow together." />
     <meta name="author" content="Aliyu Muhammad Jazuli" />
     <meta name="creator" content="Aliyu Muhammad Jazuli" />
@@ -122,7 +122,7 @@
     <script src="js/page-skeleton.js"></script>
     <header class="site-header">
       <nav class="navbar container">
-        <a href="index.html" class="logo">Skillex</a>
+        <span class="logo">Skillex</span>
         <div class="nav-actions">
           <button class="theme-toggle" type="button" aria-label="Toggle color theme">
             <span class="theme-toggle__icon">☀️</span>
@@ -136,84 +136,43 @@
       <section class="hero">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Hero eyebrow">Free exchange, real growth</p>
-            <h1 data-cms-key="hero-title" data-cms-label="Hero heading">Where people exchange skills, share knowledge, and grow together.</h1>
+            <p class="eyebrow">A quieter way to grow</p>
+            <h1 data-cms-key="hero-title" data-cms-label="Hero heading">Learn beautifully. <em>Trade what you know.</em></h1>
             <p class="hero-text" data-cms-key="hero-description" data-cms-label="Hero description">
-              Skillex connects university students so they can teach what they know, learn what they need, and build confidence without spending money.
+              Explore thoughtful courses, grow your skills, and share what you know.
             </p>
-            <div class="hero-actions">
-              <a href="signup.html" class="btn" data-auth="request-access" data-cms-key="request-access-label" data-cms-label="Request access button">Request access</a>
-              <a href="browse.html" class="btn btn-secondary" data-cms-key="explore-skills-label" data-cms-label="Explore skills button">Explore skills</a>
-            </div>
-            <ul class="hero-highlights">
-              <li data-cms-key="highlight-one" data-cms-label="Hero highlight one">Explore practical learning paths</li>
-              <li data-cms-key="highlight-two" data-cms-label="Hero highlight two">Learn directly from peers</li>
-              <li data-cms-key="highlight-three" data-cms-label="Hero highlight three">Track your learning progress</li>
-            </ul>
+            <form class="hero-search" action="browse.html" method="get" role="search">
+              <label class="visually-hidden" for="home-skill-search">Search skills</label>
+              <input id="home-skill-search" type="search" name="q" placeholder="Search skills" autocomplete="off" enterkeyhint="search" />
+              <button class="btn" type="submit">Explore skills</button>
+            </form>
+            <p class="hero-popular" id="home-popular" role="status" aria-live="polite">Loading popular skills…</p>
           </div>
 
-          <div class="hero-card">
-            <div class="hero-card__top">
-              <span class="chip" data-cms-key="hero-card-label" data-cms-label="Hero card label">Learn by sharing</span>
-              <h3 data-cms-key="hero-card-title" data-cms-label="Hero card title">Peer-to-peer learning made simple</h3>
+          <section class="hero-card hero-card--exchange" id="home-hero-card" aria-labelledby="exchange-board-title" aria-busy="true">
+            <div id="home-exchange-board" hidden></div>
+            <div class="hero-preview__loading" role="status" aria-live="polite">
+              <span class="hero-preview__loading-line hero-preview__loading-line--title"></span>
+              <span class="hero-preview__loading-panel"></span>
+              <span class="hero-preview__loading-line hero-preview__loading-line--action"></span>
             </div>
-            <div class="hero-card__stats">
-              <div>
-                <strong>Learn</strong>
-                <span data-cms-key="hero-learn-description" data-cms-label="Learn card text">Build a skill step by step</span>
-              </div>
-              <div>
-                <strong>Share</strong>
-                <span data-cms-key="hero-share-description" data-cms-label="Share card text">Teach what you know</span>
-              </div>
-            </div>
-            <div class="hero-card__list">
-              <div data-cms-key="hero-skill-one" data-cms-label="Hero skill one">HTML & CSS</div>
-              <div data-cms-key="hero-skill-two" data-cms-label="Hero skill two">JavaScript</div>
-              <div data-cms-key="hero-skill-three" data-cms-label="Hero skill three">Public Speaking</div>
-            </div>
-          </div>
+          </section>
         </div>
       </section>
 
       <section class="section container">
         <div class="section-heading">
-          <p class="eyebrow" data-cms-key="popular-eyebrow" data-cms-label="Popular skills eyebrow">Popular Skills</p>
           <h2 data-cms-key="popular-title" data-cms-label="Popular skills heading">Explore skills to learn and share.</h2>
         </div>
 
-        <div class="skills-grid">
-          <article class="skill-card">
-            <h3 data-cms-key="skill-html-title" data-cms-label="HTML and CSS card title">HTML & CSS</h3>
-            <p data-cms-key="skill-html-description" data-cms-label="HTML and CSS card description">Build polished pages and modern layouts with confidence.</p>
-          </article>
-          <article class="skill-card">
-            <h3 data-cms-key="skill-js-title" data-cms-label="JavaScript card title">JavaScript</h3>
-            <p data-cms-key="skill-js-description" data-cms-label="JavaScript card description">Learn interactive logic, websites, and small apps.</p>
-          </article>
-          <article class="skill-card">
-            <h3 data-cms-key="skill-python-title" data-cms-label="Python card title">Python</h3>
-            <p data-cms-key="skill-python-description" data-cms-label="Python card description">Practice coding fundamentals and automation projects.</p>
-          </article>
-          <article class="skill-card">
-            <h3 data-cms-key="skill-uiux-title" data-cms-label="UI and UX card title">UI/UX Design</h3>
-            <p data-cms-key="skill-uiux-description" data-cms-label="UI and UX card description">Shape better digital experiences with thoughtful design.</p>
-          </article>
-          <article class="skill-card">
-            <h3 data-cms-key="skill-graphic-title" data-cms-label="Graphic design card title">Graphic Design</h3>
-            <p data-cms-key="skill-graphic-description" data-cms-label="Graphic design card description">Create visuals that stand out for portfolios and social posts.</p>
-          </article>
-          <article class="skill-card">
-            <h3 data-cms-key="skill-photo-title" data-cms-label="Photography card title">Photography</h3>
-            <p data-cms-key="skill-photo-description" data-cms-label="Photography card description">Capture striking shots with composition and storytelling.</p>
-          </article>
+        <div class="skills-grid home-skill-grid" id="home-featured-skills" aria-busy="true" aria-live="polite">
+          <p class="browse-loading" role="status">Loading featured skills…</p>
         </div>
       </section>
 
       <section class="section section-alt">
         <div class="container">
           <div class="section-heading">
-            <p class="eyebrow" data-cms-key="steps-eyebrow" data-cms-label="How it works eyebrow">How it works</p>
             <h2 data-cms-key="steps-title" data-cms-label="How it works heading">A simple path from curious to confident.</h2>
           </div>
 
@@ -236,7 +195,6 @@
 
       <section class="section container">
         <div class="section-heading">
-          <p class="eyebrow" data-cms-key="benefits-eyebrow" data-cms-label="Benefits eyebrow">How Skillex helps</p>
           <h2 data-cms-key="benefits-title" data-cms-label="Benefits heading">A more collaborative way to learn.</h2>
         </div>
 
@@ -264,11 +222,11 @@
     <footer class="site-footer">
       <div class="container footer-content">
         <div class="footer-brand">
-          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
+          <p class="footer-attribution">Skillex &mdash; BUILT BY</p>
           <a class="footer-hydev" href="https://aliyujazuli.netlify.app/" aria-label="Visit Aliyu Muhammad Jazuli's website">
             <img src="assets/hydev-logo-tile.png" alt="" width="116" height="90" loading="lazy" decoding="async" />
           </a>
-          <p class="footer-attribution">Skillex &mdash; A HYDEV product</p>
+          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
         </div>
       </div>
     </footer>

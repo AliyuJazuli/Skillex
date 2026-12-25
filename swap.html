@@ -66,7 +66,7 @@
     <script src="js/page-skeleton.js"></script>
     <header class="site-header">
       <nav class="navbar container">
-        <a href="index.html" class="logo">Skillex</a>
+        <span class="logo">Skillex</span>
         <div class="nav-actions">
           <button class="theme-toggle" type="button" aria-label="Toggle color theme"><span class="theme-toggle__icon">☀️</span></button>
           <a href="dashboard.html" class="btn btn-sm">Dashboard</a>
@@ -75,38 +75,49 @@
     </header>
     <main class="container page-shell">
       <section class="page-hero">
-        <p class="eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Skill swap eyebrow">Peer-to-peer learning</p>
-        <h1 data-cms-key="hero-title" data-cms-label="Skill swap heading">Trade knowledge, not money.</h1>
-        <p data-cms-key="hero-description" data-cms-label="Skill swap introduction">Choose what you want to learn and what you can share. Send a clear request, agree on a session, and mark it complete together.</p>
+        <h1 data-cms-key="hero-title" data-cms-label="Skill swap heading">Create a skill swap</h1>
+        <p data-cms-key="hero-description" data-cms-label="Skill swap introduction">Choose what you want to learn and what you can share. We’ll find real members with matching skills.</p>
       </section>
-      <section class="swap-builder">
-        <form id="swap-form" class="contact-form">
-          <div class="form-row">
-            <label>I want to learn<select name="learnSkill" id="swap-learn" required></select></label>
-            <label>I can teach<select name="teachSkill" id="swap-teach" required></select></label>
-          </div>
-          <label>Message to your match<textarea name="message" rows="3" maxlength="280" placeholder="Mention your level, availability, and what you hope to practise."></textarea></label>
-          <button class="btn" type="submit">Find matching students</button>
-          <p id="swap-status" class="form-status" role="status" aria-live="polite"></p>
-        </form>
-      </section>
-      <section class="section swap-section">
-        <div class="section-heading"><p class="eyebrow" data-cms-key="matches-eyebrow" data-cms-label="Matches eyebrow">Recommended matches</p><h2 data-cms-key="matches-title" data-cms-label="Matches heading">Students ready to exchange</h2></div>
-        <div id="swap-matches" class="skills-grid"></div>
+      <section class="swap-workspace">
+        <section class="swap-builder">
+          <form id="swap-form" class="contact-form">
+            <div class="form-row">
+              <label for="swap-learn">I want to learn
+                <input type="text" name="learnSkill" id="swap-learn" list="swap-skill-options" maxlength="80" placeholder="Choose or enter a skill" autocomplete="off" required />
+              </label>
+              <label for="swap-teach">I can teach
+                <input type="text" name="teachSkill" id="swap-teach" list="swap-skill-options" maxlength="80" placeholder="Choose or enter a skill" autocomplete="off" required />
+              </label>
+            </div>
+            <datalist id="swap-skill-options"></datalist>
+            <p class="form-hint">Use a catalogue skill or enter your own. Selected skills are added to your profile so other members can find you.</p>
+            <details class="swap-note">
+              <summary>Add a note (optional)</summary>
+              <label for="swap-message">Message to your match</label>
+              <textarea id="swap-message" name="message" rows="3" maxlength="280" placeholder="What would you like to practise?"></textarea>
+            </details>
+            <button class="btn" type="submit">Find matches</button>
+            <p id="swap-status" class="form-status" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+        <section class="swap-section">
+          <div class="section-heading"><h2 data-cms-key="matches-title" data-cms-label="Matches heading">Recommended matches</h2></div>
+          <div id="swap-matches" class="skills-grid"></div>
+        </section>
       </section>
       <section class="swap-section">
-        <div class="section-heading"><p class="eyebrow" data-cms-key="requests-eyebrow" data-cms-label="Requests eyebrow">Your requests</p><h2 data-cms-key="requests-title" data-cms-label="Requests heading">Keep every exchange clear</h2></div>
+        <div class="section-heading"><h2 data-cms-key="requests-title" data-cms-label="Requests heading">Your requests</h2></div>
         <div id="swap-requests" class="swap-request-list"></div>
       </section>
     </main>
     <footer class="site-footer">
       <div class="container footer-content">
         <div class="footer-brand">
-          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
+          <p class="footer-attribution">Skillex &mdash; A HYDEV product</p>
           <a class="footer-hydev" href="https://aliyujazuli.netlify.app/" aria-label="Visit Aliyu Muhammad Jazuli's website">
             <img src="assets/hydev-logo-tile.png" alt="" width="116" height="90" loading="lazy" decoding="async" />
           </a>
-          <p class="footer-attribution">Skillex &mdash; A HYDEV product</p>
+          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
         </div>
       </div>
     </footer>

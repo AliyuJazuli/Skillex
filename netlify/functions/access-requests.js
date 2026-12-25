@@ -1,6 +1,11 @@
 const { createHash } = require("node:crypto");
 
-class RequestValidationError extends Error {}
+class RequestValidationError extends Error {
+  constructor(message, statusCode = 400) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
 
 const response = (statusCode, body) => ({
   statusCode,
@@ -44,8 +49,12 @@ async function supabaseRequest(config, pathname, options = {}) {
 }
 
 function parseBody(event) {
+  const rawBody = event.body || "";
+  if (Buffer.byteLength(rawBody, "utf8") > 8192) {
+    throw new RequestValidationError("This request is too large.", 413);
+  }
   try {
-    return JSON.parse(event.body || "");
+    return JSON.parse(rawBody);
   } catch {
     throw new RequestValidationError("Enter valid request details and try again.");
   }
@@ -197,7 +206,7 @@ exports.handler = async (event) => {
     if (body.action === "update-email") return await updateRequestEmail(body, config);
     return await createRequest(body, config);
   } catch (error) {
-    if (error instanceof RequestValidationError) return response(400, { error: error.message });
+    if (error instanceof RequestValidationError) return response(error.statusCode, { error: error.message });
     console.error("Access request function failed:", error);
     return response(503, { error: "The invitation service is temporarily unavailable. Please try again later." });
   }

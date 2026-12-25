@@ -22,7 +22,8 @@
         `Start with ${title}`,
         `Practice ${title}`,
         `Build a mini project with ${title}`,
-        `Review and improve your work`
+        `Review and improve your work`,
+        `Share what you learned`
       ];
 
       const lessonDetails = lessonTitles.map((lessonTitle, index) => ({
@@ -79,6 +80,23 @@
       return generated.lessonDetails;
     }
 
+    function groupLessonsIntoUnits(lessons, unitCount = 5) {
+      const entries = Array.isArray(lessons) ? lessons.filter(Boolean) : [];
+      const count = Math.min(unitCount, entries.length);
+      if (!count) return [];
+
+      return Array.from({ length: count }, (_, index) => {
+        const start = Math.floor(index * entries.length / count);
+        const end = Math.floor((index + 1) * entries.length / count);
+        const groupedLessons = entries.slice(start, end);
+        return {
+          number: index + 1,
+          title: groupedLessons[0].title || `Unit ${index + 1}`,
+          lessons: groupedLessons
+        };
+      });
+    }
+
     function getSkillCurriculumSections(skill) {
       if (skill.curriculum && typeof skill.curriculum === "object" && !Array.isArray(skill.curriculum)) {
         return Object.entries(skill.curriculum);
@@ -111,6 +129,7 @@
       skillCatalog,
       buildSkillLearningPath,
       getSkillLessonEntries,
+      groupLessonsIntoUnits,
       getSkillCurriculumSections,
       normalizeSkill,
       getSkillById

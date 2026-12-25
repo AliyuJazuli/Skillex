@@ -14,13 +14,13 @@ Skillex helps people teach what they know, learn from others, and make progress 
 - **Forgot password?** on Login sends a secure reset link. Signed-in users can change a password after confirming the current password or request a reset email from Settings.
 - **Create a profile** with your learning and teaching goals to discover peers after access is granted.
 - **Request an exchange** with a member and manage the request from the exchange area.
-- **Settings** lets signed-in members follow the system appearance or choose light/dark mode, and export/import account-bound learning data.
+- **Settings** groups appearance, app installation and updates, exchange alerts, accessibility, learning-data backups, security, and account controls for signed-in members. Appearance offers System, Light, and Dark choices that save automatically; mobile users can jump between sections from a compact picker.
 
 An account is required for profiles, saved items, cross-device progress, and peer exchanges. Public course information remains available to visitors.
 
 The lesson screen deliberately shows one learning step at a time instead of a long article. Use the step controls to move between the explanation, examples, practice, knowledge check, and wrap-up; the course outline shows completed lessons and the current lesson. Notes save to the course progress record. Completing the last step marks the lesson complete and advances to the next lesson.
 
-Page-to-page navigation keeps the browser address at the Skillex homepage while loading the selected page in place. Route-specific skeletons reflect the page being opened, then the page content enters with a short transition. Initial page loading and route changes both keep the content hidden until its styles and app initialization are ready, avoiding the previous unstyled flash. Direct page links remain available for sharing and indexing. Privacy and Terms pages include a back link that returns to the previous page when possible.
+Page-to-page navigation keeps the browser address at the Skillex homepage while loading the selected page in place. A page-specific skeleton covers the brief page fetch; the page shell then appears while its interactive features initialize. Initial loads show static page content immediately instead of hiding it behind an app-startup loader. Direct page links remain available for sharing and indexing. Privacy and Terms pages include a back link that returns to the previous page when possible.
 
 ## Data and account behavior
 
@@ -29,19 +29,19 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 - Avatar files are stored in a private bucket and served with expiring signed URLs.
 - Lesson curriculum is loaded from the `skills.course_content` records. The migration set includes both the full skill seed and curated authored lessons.
 - The browser keeps an application cache for responsive startup. Authenticated startup replaces private learning data with the signed-in account's server copy.
-- Public sign-up is disabled in the dedicated Skillex Supabase project. The access-request page stores its request in the private Supabase table and never creates an account. The owner reviews and invites approved users from the unlinked `/admin.html` dashboard; invitees complete setup at `complete-profile.html`.
+- Public sign-up is disabled in the dedicated Skillex Supabase project. The access-request page stores its request in the private Supabase table and never creates an account. The owner reviews and invites approved users from the unlinked owner dashboard; invitees complete setup at `complete-profile.html`.
 - Password reset and invitation links return to `reset-password.html` and `complete-profile.html`; both redirect URLs must be allowed in Supabase Auth.
 - Access-request records and statuses are stored in the private Supabase `access_requests` table by `netlify/functions/access-requests.js`. A browser token can remember the applicant's status view, but Supabase is authoritative. Server-side variables include `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_EMAIL`, and `PUBLIC_SITE_URL`. Never expose the service-role key.
-- The request lifecycle is `pending` (“Verifying”) → `approved` → `invited` after Supabase accepts an invite → `completed` after the user sets a password. The owner reviews and sends invitations in `/admin.html`; dashboard APIs verify the signed-in owner's identity server-side. The dashboard has no public navigation link.
+- The request lifecycle is `pending` (“Verifying”) → `approved` → `invited` after Supabase accepts an invite → `completed` after the user sets a password.
 - Contact messages are sent to the configured recipient through Gmail API and are not stored in the owner dashboard. Set `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GMAIL_SENDER_EMAIL`, and `CONTACT_RECIPIENT_EMAIL` privately for the Contact Function.
-- The owner can create announcements and edit mapped page text in the dashboard. Only text elements marked with `data-cms-key` are editable; HTML, styles, and layout stay in code. Published text and announcements are served by `netlify/functions/public-content.js`.
+- The Skillex team can create announcements and edit mapped page text. Only text elements marked with `data-cms-key` are editable; HTML, styles, and layout stay in code. Published text and announcements are served by `netlify/functions/public-content.js`.
 - Supabase's default SMTP is restricted to team-authorized recipients and has low rate limits. In the dedicated Skillex project, configure a provider-issued host, port, username, and password under **Authentication → Emails → SMTP Settings**. Verify the sender identity and required DNS records with the provider first, save, then test invitation and reset messages. Use `hydeveco@gmail.com` as the sender only if authorized by the provider; never store SMTP credentials in client code or the repository.
-- New community discussion posts are shared with signed-in members and can be moderated in the dashboard. Existing browser-only posts are not uploaded or deleted.
+- New community discussion posts are shared with signed-in members and may be moderated by the Skillex team. Existing browser-only posts are not uploaded or deleted.
 - Email address changes may require confirmation, depending on the project Auth settings.
 
 ## Release checklist
 
-1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261113221400_admin_dashboard.sql`.
+1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql` and `20261115120000_support_custom_swap_skills.sql`.
 2. Verify the app's public Supabase URL and publishable key match that project.
 3. Set the Supabase Auth Site URL to `https://skillex-hydev.netlify.app` and allow that origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs.
 4. Keep public sign-up disabled and email confirmation enabled. Configure custom SMTP and branded invite/reset templates. Verify an owner-issued invitation, account completion, sign-in, password recovery, password change, and sign-out.

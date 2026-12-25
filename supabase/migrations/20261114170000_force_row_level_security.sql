@@ -1,0 +1,11 @@
+alter table public.skills force row level security;
+alter table public.profiles force row level security;
+alter table public.profile_skills force row level security;
+alter table public.swap_requests force row level security;
+alter table public.saved_skills force row level security;
+alter table public.learning_progress force row level security;
+alter table public.saved_lessons force row level security;
+alter table public.access_requests force row level security;
+alter table public.community_posts force row level security;
+alter table public.site_pages force row level security;
+alter table public.site_announcements force row level security;

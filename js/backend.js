@@ -28,24 +28,52 @@ window.SkillexBackend = (() => {
     return catalog.find((skill) => skill.id.toLowerCase() === normalized || skill.title.toLowerCase() === normalized)?.id;
   }
 
+  function normalizeCustomSkill(value) {
+    return String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  }
+
+  function profileSkillKey(skillId, customSkill) {
+    if (skillId) return skillId;
+    const normalized = normalizeCustomSkill(customSkill);
+    return normalized ? `custom:${normalized}` : "";
+  }
+
+  function validateCustomSkillLengths(learnGoals, teachGoals, catalog) {
+    const customSkills = [...normalizeGoalNames(learnGoals), ...normalizeGoalNames(teachGoals)]
+      .filter((name) => !findSkillId(name, catalog));
+    if (customSkills.some((name) => name.trim().replace(/\s+/g, " ").length > 80)) {
+      throw new Error("Custom skills must be 80 characters or fewer.");
+    }
+  }
+
   async function saveProfileSkills(userId, learnGoals, teachGoals, catalog) {
     const db = getClient();
+    validateCustomSkillLengths(learnGoals, teachGoals, catalog);
     for (const [intent, value] of [["learn", learnGoals], ["teach", teachGoals]]) {
-      const desiredIds = [...new Set(normalizeGoalNames(value).map((name) => findSkillId(name, catalog)).filter(Boolean))];
-      const current = throwIfError(await db.from("profile_skills").select("skill_id").eq("user_id", userId).eq("intent", intent));
-      const currentIds = current.map((entry) => entry.skill_id);
-      const removeIds = currentIds.filter((id) => !desiredIds.includes(id));
-      const addIds = desiredIds.filter((id) => !currentIds.includes(id));
+      const desiredSkills = new Map();
+      normalizeGoalNames(value).forEach((name) => {
+        const skillId = findSkillId(name, catalog);
+        const customSkill = skillId ? null : name.trim().replace(/\s+/g, " ");
+        const key = profileSkillKey(skillId, customSkill);
+        if (key) desiredSkills.set(key, { skill_id: skillId || null, custom_skill: customSkill, intent, user_id: userId });
+      });
+      const current = throwIfError(await db.from("profile_skills")
+        .select("id,skill_id,custom_skill")
+        .eq("user_id", userId)
+        .eq("intent", intent));
+      const desiredKeys = new Set(desiredSkills.keys());
+      const currentKeys = new Set(current.map((entry) => profileSkillKey(entry.skill_id, entry.custom_skill)));
+      const removeIds = current.filter((entry) => !desiredKeys.has(profileSkillKey(entry.skill_id, entry.custom_skill)))
+        .map((entry) => entry.id);
+      const addRows = [...desiredSkills.entries()]
+        .filter(([key]) => !currentKeys.has(key))
+        .map(([, entry]) => entry);
 
       if (removeIds.length) {
-        throwIfError(await db.from("profile_skills").delete().eq("user_id", userId).eq("intent", intent).in("skill_id", removeIds));
+        throwIfError(await db.from("profile_skills").delete().eq("user_id", userId).in("id", removeIds));
       }
-      if (addIds.length) {
-        throwIfError(await db.from("profile_skills").insert(addIds.map((skillId) => ({
-          user_id: userId,
-          skill_id: skillId,
-          intent
-        }))));
+      if (addRows.length) {
+        throwIfError(await db.from("profile_skills").insert(addRows));
       }
     }
   }
@@ -117,32 +145,51 @@ window.SkillexBackend = (() => {
       .eq("id", user.id)
       .single());
     let profileSkills = throwIfError(await db.from("profile_skills")
-      .select("skill_id,intent")
+      .select("skill_id,custom_skill,intent")
       .eq("user_id", user.id));
     const skillTitles = new Map(catalog.map((skill) => [skill.id, skill.title]));
     const metadata = user.user_metadata || {};
-    const learnGoals = profileSkills.filter((entry) => entry.intent === "learn")
-      .map((entry) => skillTitles.get(entry.skill_id)).filter(Boolean);
-    const teachGoals = profileSkills.filter((entry) => entry.intent === "teach")
-      .map((entry) => skillTitles.get(entry.skill_id)).filter(Boolean);
 
     if (!profileSkills.length && (metadata.learn_goals || metadata.teach_goals)) {
       await saveProfileSkills(user.id, metadata.learn_goals, metadata.teach_goals, catalog);
       profileSkills = throwIfError(await db.from("profile_skills")
-        .select("skill_id,intent")
+        .select("skill_id,custom_skill,intent")
         .eq("user_id", user.id));
-      learnGoals.push(...normalizeGoalNames(metadata.learn_goals).filter((name) => !learnGoals.includes(name)));
-      teachGoals.push(...normalizeGoalNames(metadata.teach_goals).filter((name) => !teachGoals.includes(name)));
+    } else {
+      const existing = new Set(profileSkills
+        .filter((entry) => entry.custom_skill)
+        .map((entry) => `${entry.intent}:${normalizeCustomSkill(entry.custom_skill)}`));
+      const missingCustomSkills = [
+        ...normalizeGoalNames(metadata.learn_goals)
+          .filter((name) => !findSkillId(name, catalog))
+          .map((custom_skill) => ({ user_id: user.id, skill_id: null, custom_skill, intent: "learn" })),
+        ...normalizeGoalNames(metadata.teach_goals)
+          .filter((name) => !findSkillId(name, catalog))
+          .map((custom_skill) => ({ user_id: user.id, skill_id: null, custom_skill, intent: "teach" }))
+      ].filter((entry) => {
+        const key = `${entry.intent}:${normalizeCustomSkill(entry.custom_skill)}`;
+        if (existing.has(key)) return false;
+        existing.add(key);
+        return true;
+      });
+      if (missingCustomSkills.length) {
+        throwIfError(await db.from("profile_skills").insert(missingCustomSkills));
+        profileSkills.push(...missingCustomSkills);
+      }
     }
+    const resolvedLearnGoals = profileSkills.filter((entry) => entry.intent === "learn")
+      .map((entry) => entry.custom_skill || skillTitles.get(entry.skill_id)).filter(Boolean);
+    const resolvedTeachGoals = profileSkills.filter((entry) => entry.intent === "teach")
+      .map((entry) => entry.custom_skill || skillTitles.get(entry.skill_id)).filter(Boolean);
 
     return {
       id: user.id,
       name: profile.display_name || metadata.display_name || user.email?.split("@")[0] || "Learner",
       email: user.email || "",
       bio: profile.bio || metadata.bio || "",
-      role: metadata.role || (teachGoals.length ? "Both" : "Learner"),
-      learnGoals: learnGoals.join(", "),
-      teachGoals: teachGoals.join(", "),
+      role: metadata.role || (resolvedTeachGoals.length ? "Both" : "Learner"),
+      learnGoals: resolvedLearnGoals.join(", "),
+      teachGoals: resolvedTeachGoals.join(", "),
       joinedAt: profile.created_at,
       avatarPath: profile.avatar_path
     };
@@ -173,6 +220,7 @@ window.SkillexBackend = (() => {
 
   async function updateProfile(user, values, catalog) {
     const db = getClient();
+    validateCustomSkillLengths(values.learnGoals, values.teachGoals, catalog);
     const changes = {
       data: {
         display_name: values.name,
@@ -223,14 +271,14 @@ window.SkillexBackend = (() => {
 
   async function loadProfileSkills(userId) {
     return throwIfError(await getClient().from("profile_skills")
-      .select("user_id,skill_id,intent,proficiency,notes")
+      .select("user_id,skill_id,custom_skill,intent,proficiency,notes")
       .eq("user_id", userId));
   }
 
   async function loadSwapRequests(userId, catalog) {
     const db = getClient();
     const requestRows = throwIfError(await db.from("swap_requests")
-      .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,message,status,created_at")
+      .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,learn_custom_skill,teach_custom_skill,message,status,created_at")
       .or(`requester_id.eq.${userId},receiver_id.eq.${userId}`)
       .order("created_at", { ascending: false }));
     const peerIds = [...new Set(requestRows.map((request) =>
@@ -250,10 +298,12 @@ window.SkillexBackend = (() => {
         receiverId: request.receiver_id,
         peerId,
         peerName: peerNames.get(peerId) || "Skillex learner",
-        learnSkill: skillTitles.get(request.learn_skill_id) || request.learn_skill_id,
-        teachSkill: skillTitles.get(request.teach_skill_id) || request.teach_skill_id,
+        learnSkill: skillTitles.get(request.learn_skill_id) || request.learn_custom_skill || request.learn_skill_id,
+        teachSkill: skillTitles.get(request.teach_skill_id) || request.teach_custom_skill || request.teach_skill_id,
         learnSkillId: request.learn_skill_id,
         teachSkillId: request.teach_skill_id,
+        ...(request.learn_custom_skill ? { learnCustomSkill: request.learn_custom_skill } : {}),
+        ...(request.teach_custom_skill ? { teachCustomSkill: request.teach_custom_skill } : {}),
         message: request.message,
         status: request.status,
         createdAt: request.created_at
@@ -268,7 +318,7 @@ window.SkillexBackend = (() => {
       db.from("learning_progress").select("skill_id,completed_lessons,active_lesson,notes,quiz_scores,time_spent_seconds,updated_at").eq("user_id", userId),
       db.from("saved_lessons").select("skill_id,lesson_title").eq("user_id", userId),
       db.from("swap_requests")
-        .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,message,status,created_at")
+        .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,learn_custom_skill,teach_custom_skill,message,status,created_at")
         .or(`requester_id.eq.${userId},receiver_id.eq.${userId}`)
         .order("created_at", { ascending: false })
     ]);
@@ -305,10 +355,12 @@ window.SkillexBackend = (() => {
           receiverId: request.receiver_id,
           peerId,
           peerName: peerNames.get(peerId) || "Skillex learner",
-          learnSkill: skillTitles.get(request.learn_skill_id) || request.learn_skill_id,
-          teachSkill: skillTitles.get(request.teach_skill_id) || request.teach_skill_id,
+          learnSkill: skillTitles.get(request.learn_skill_id) || request.learn_custom_skill || request.learn_skill_id,
+          teachSkill: skillTitles.get(request.teach_skill_id) || request.teach_custom_skill || request.teach_skill_id,
           learnSkillId: request.learn_skill_id,
           teachSkillId: request.teach_skill_id,
+          ...(request.learn_custom_skill ? { learnCustomSkill: request.learn_custom_skill } : {}),
+          ...(request.teach_custom_skill ? { teachCustomSkill: request.teach_custom_skill } : {}),
           message: request.message,
           status: request.status,
           createdAt: request.created_at
@@ -383,7 +435,7 @@ window.SkillexBackend = (() => {
   async function loadMatches(userId) {
     const db = getClient();
     const entries = throwIfError(await db.from("profile_skills")
-      .select("user_id,skill_id,intent")
+      .select("user_id,skill_id,custom_skill,intent")
       .neq("user_id", userId));
     const peerIds = [...new Set(entries.map((entry) => entry.user_id))];
     if (!peerIds.length) return [];
@@ -427,6 +479,12 @@ window.SkillexBackend = (() => {
   }
 
   function rankMatches(entries, learnSkillId, teachSkillId) {
+    const selectionKey = (selection) => {
+      if (typeof selection === "string") return selection;
+      return profileSkillKey(selection?.skillId, selection?.customSkill);
+    };
+    const learnKey = selectionKey(learnSkillId);
+    const teachKey = selectionKey(teachSkillId);
     const peers = new Map();
     for (const entry of entries) {
       if (!peers.has(entry.user_id)) {
@@ -435,25 +493,37 @@ window.SkillexBackend = (() => {
           name: entry.name,
           bio: entry.bio,
           teaches: [],
-          learns: []
+          learns: [],
+          teachKeys: [],
+          learnKeys: [],
+          skillLabels: Object.create(null)
         });
       }
       const peer = peers.get(entry.user_id);
-      peer[entry.intent === "teach" ? "teaches" : "learns"].push(entry.skill_id);
+      const key = profileSkillKey(entry.skill_id, entry.custom_skill);
+      if (!key) continue;
+      const intent = entry.intent === "teach" ? "teach" : "learn";
+      peer[intent === "teach" ? "teaches" : "learns"].push(entry.custom_skill || entry.skill_id);
+      peer[intent === "teach" ? "teachKeys" : "learnKeys"].push(key);
+      if (entry.custom_skill) peer.skillLabels[key] = entry.custom_skill;
     }
 
-    const selectedSkills = new Set([learnSkillId, teachSkillId].filter(Boolean));
+    const selectedSkills = new Set([learnKey, teachKey].filter(Boolean));
     return [...peers.values()]
       .map((peer) => {
         const matchedSkills = [...selectedSkills].filter((skillId) =>
-          peer.teaches.includes(skillId) || peer.learns.includes(skillId)
+          peer.teachKeys.includes(skillId) || peer.learnKeys.includes(skillId)
         );
         if (!matchedSkills.length) return null;
 
-        const canTeachWanted = peer.teaches.includes(learnSkillId);
-        const wantsOffered = peer.learns.includes(teachSkillId);
+        const canTeachWanted = peer.teachKeys.includes(learnKey);
+        const wantsOffered = peer.learnKeys.includes(teachKey);
         const score = canTeachWanted && wantsOffered ? 3 : canTeachWanted || wantsOffered ? 2 : 1;
-        return { ...peer, matchedSkills, score };
+        return {
+          ...peer,
+          matchedSkills: matchedSkills.map((skillId) => peer.skillLabels[skillId] || skillId),
+          score
+        };
       })
       .filter(Boolean)
       .sort((left, right) => right.score - left.score
@@ -464,8 +534,10 @@ window.SkillexBackend = (() => {
     return throwIfError(await getClient().from("swap_requests").insert({
       requester_id: request.requesterId,
       receiver_id: request.receiverId,
-      learn_skill_id: request.learnSkillId,
-      teach_skill_id: request.teachSkillId,
+      learn_skill_id: request.learnSkillId || null,
+      teach_skill_id: request.teachSkillId || null,
+      learn_custom_skill: request.learnCustomSkill || null,
+      teach_custom_skill: request.teachCustomSkill || null,
       message: request.message || "",
       status: "requested"
     }).select("id").single());
@@ -508,6 +580,7 @@ window.SkillexBackend = (() => {
     getSession,
     loadProfile,
     updateProfile,
+    saveProfileSkills,
     loadCourses,
     loadProfileSkills,
     loadUserData,

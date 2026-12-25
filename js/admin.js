@@ -1,7 +1,17 @@
 (() => {
   const config = window.SKILLEX_SUPABASE_CONFIG;
+  const ownerSessionStorage = window.sessionStorage;
+  const ownerStorageKey = "skillex-owner-session";
   const supabase = config && window.supabase?.createClient
-    ? window.supabase.createClient(config.url, config.publishableKey)
+    ? window.supabase.createClient(config.url, config.publishableKey, {
+      auth: {
+        storage: ownerSessionStorage,
+        storageKey: ownerStorageKey,
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false
+      }
+    })
     : null;
   const state = {
     session: null,
@@ -13,6 +23,7 @@
     pages: [],
     pageFields: []
   };
+  let workspaceGeneration = 0;
   const byId = (id) => document.getElementById(id);
 
   function applyAdminTheme(preference, persist = false) {
@@ -73,7 +84,58 @@
     setText(byId("admin-owner-label"), state.session?.user?.email || "");
   }
 
+  function clearWorkspaceState() {
+    workspaceGeneration += 1;
+    state.session = null;
+    state.requests = [];
+    state.members = [];
+    state.memberPage = 1;
+    state.moderationPosts = [];
+    state.announcements = [];
+    state.pages = [];
+    state.pageFields = [];
+
+    [
+      "admin-metrics",
+      "admin-request-insights",
+      "admin-community-insights",
+      "admin-content-insights",
+      "admin-requests",
+      "admin-members",
+      "admin-moderation",
+      "admin-announcements",
+      "admin-pages",
+      "admin-page-fields"
+    ].forEach((id) => byId(id)?.replaceChildren());
+    byId("admin-announcement-form")?.reset();
+    byId("admin-page-form")?.reset();
+    setText(byId("admin-owner-label"), "");
+    setText(byId("admin-global-status"), "");
+  }
+
+  async function clearOwnerSession() {
+    clearWorkspaceState();
+    setSignedInUI(false);
+    let signOutError = null;
+    if (supabase) {
+      try {
+        const result = await supabase.auth.signOut({ scope: "local" });
+        signOutError = result.error;
+      } catch (error) {
+        signOutError = error;
+      }
+    }
+
+    if (signOutError) {
+      console.error("Could not clear the owner dashboard session:", signOutError);
+      setText(byId("admin-auth-status"), "Could not securely clear this session. Close this tab and try again.");
+      return false;
+    }
+    return true;
+  }
+
   function showDenied(message) {
+    clearWorkspaceState();
     byId("admin-auth").hidden = true;
     byId("admin-workspace").hidden = true;
     byId("admin-denied").hidden = false;
@@ -119,8 +181,18 @@
       throw new Error("The owner dashboard returned an invalid response.");
     }
     if (response.status === 403) {
-      showDenied(result.error || "This account is not authorized to use the owner dashboard.");
+      const cleared = await clearOwnerSession();
+      const message = result.error || "This account is not authorized to use the owner dashboard.";
+      showDenied(cleared ? message : `${message} Could not securely clear this session. Close this tab and try again.`);
       throw new Error(result.error || "Owner access is required.");
+    }
+    if (response.status === 401) {
+      const cleared = await clearOwnerSession();
+      const message = result.error || "Your owner session has expired. Sign in again.";
+      setText(byId("admin-auth-status"), cleared
+        ? message
+        : `${message} Could not securely clear this session. Close this tab and try again.`);
+      throw new Error(message);
     }
     if (!response.ok) throw new Error(result.error || "The owner dashboard could not complete this action.");
     return result;
@@ -402,7 +474,11 @@
     }) : [element("p", "admin-empty-state", "No page drafts exist yet. Choose a page above to start editing.")]));
   }
 
-  async function loadPageEditor(pageKey = byId("admin-page-form").elements.namedItem("pageKey").value) {
+  async function loadPageEditor(
+    pageKey = byId("admin-page-form").elements.namedItem("pageKey").value,
+    generation = workspaceGeneration
+  ) {
+    if (generation !== workspaceGeneration || !state.session) return;
     const container = byId("admin-page-fields");
     const titleInput = byId("admin-page-form").elements.namedItem("title");
     const page = state.pages.find((item) => item.page_key === pageKey);
@@ -410,6 +486,7 @@
     const response = await fetch(new URL(`/${pageKey}.html`, window.location.origin));
     if (!response.ok) throw new Error("The selected page template could not be loaded.");
     const html = await response.text();
+    if (generation !== workspaceGeneration || !state.session) return;
     const template = new DOMParser().parseFromString(html, "text/html");
     state.pageFields = [...template.querySelectorAll("[data-cms-key]")].map((target) => ({
       key: target.dataset.cmsKey,
@@ -475,46 +552,52 @@
       .map((field) => [field.dataset.cmsField, field.value]));
   }
 
-  async function loadResource(resource, render, container) {
+  async function loadResource(resource, render, container, generation) {
     try {
       const data = await request(resource);
+      if (generation !== workspaceGeneration || !state.session) return;
       render(data);
     } catch (error) {
-      showPanelError(container, error);
+      if (generation === workspaceGeneration && state.session) showPanelError(container, error);
     }
   }
 
-  async function loadMembers(page = 1) {
+  async function loadMembers(page = 1, generation = workspaceGeneration) {
     const container = byId("admin-members");
     try {
       const result = await request("members", "GET", undefined, { page });
+      if (generation !== workspaceGeneration || !state.session) return;
       state.memberPage = page;
       state.members = page === 1 ? result.members : [...state.members, ...result.members];
       byId("admin-members-next").hidden = !result.hasMore;
       renderMembers();
     } catch (error) {
-      showPanelError(container, error);
+      if (generation === workspaceGeneration && state.session) showPanelError(container, error);
     }
   }
 
   async function loadWorkspace() {
+    const generation = ++workspaceGeneration;
+    const isCurrent = () => generation === workspaceGeneration && Boolean(state.session);
     setSignedInUI(true);
     setText(byId("admin-global-status"), "Loading owner dashboard…");
     const overviewContainer = byId("admin-metrics");
-    await loadResource("overview", (result) => renderMetrics(result.metrics), overviewContainer);
+    await loadResource("overview", (result) => renderMetrics(result.metrics), overviewContainer, generation);
+    if (!isCurrent()) return;
     await Promise.all([
-      loadResource("requests", (result) => { state.requests = result.requests; renderRequests(); }, byId("admin-requests")),
-      loadMembers(1),
-      loadResource("moderation", (result) => { state.moderationPosts = result.posts; renderModeration(); }, byId("admin-moderation")),
-      loadResource("announcements", (result) => { state.announcements = result.announcements; renderAnnouncements(); }, byId("admin-announcements")),
-      loadResource("pages", (result) => { state.pages = result.pages; renderPages(); }, byId("admin-pages"))
+      loadResource("requests", (result) => { state.requests = result.requests; renderRequests(); }, byId("admin-requests"), generation),
+      loadMembers(1, generation),
+      loadResource("moderation", (result) => { state.moderationPosts = result.posts; renderModeration(); }, byId("admin-moderation"), generation),
+      loadResource("announcements", (result) => { state.announcements = result.announcements; renderAnnouncements(); }, byId("admin-announcements"), generation),
+      loadResource("pages", (result) => { state.pages = result.pages; renderPages(); }, byId("admin-pages"), generation)
     ]);
+    if (!isCurrent()) return;
     try {
-      await loadPageEditor();
+      await loadPageEditor(undefined, generation);
     } catch (error) {
-      showPanelError(byId("admin-page-fields"), error);
+      if (isCurrent()) showPanelError(byId("admin-page-fields"), error);
     }
-    setText(byId("admin-global-status"), "");
+    if (isCurrent()) setText(byId("admin-global-status"), "");
   }
 
   async function runAction(button, body, successMessage) {
@@ -568,13 +651,11 @@
   }
 
   async function signOut() {
-    if (supabase) await supabase.auth.signOut();
-    state.session = null;
-    byId("admin-workspace").hidden = true;
+    const cleared = await clearOwnerSession();
     byId("admin-denied").hidden = true;
-    byId("admin-auth").hidden = false;
-    byId("admin-owner-label").hidden = true;
-    byId("admin-sign-out").hidden = true;
+    setText(byId("admin-auth-status"), cleared
+      ? "You have been signed out."
+      : "Could not securely clear this session. Close this tab and try again.");
   }
 
   function initializeActions() {
@@ -697,6 +778,14 @@
   async function initialize() {
     initializeAdminTheme();
     initializeActions();
+    supabase?.auth.onAuthStateChange((event, session) => {
+      state.session = session;
+      if (event === "SIGNED_OUT") {
+        clearWorkspaceState();
+        setSignedInUI(false);
+        setText(byId("admin-auth-status"), "Your owner session has ended. Sign in again.");
+      }
+    });
     try {
       const session = await getSession();
       if (!session) {

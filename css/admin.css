@@ -123,14 +123,13 @@
 
 .admin-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: .35rem;
   margin: 1rem 0;
   padding: .35rem;
-  overflow-x: auto;
   border: 1px solid #e1e9e1;
   border-radius: 1rem;
   background: #fff;
-  scrollbar-width: thin;
 }
 
 .admin-tabs button {
@@ -675,14 +674,14 @@
 }
 
 .admin-page.dark {
-  --admin-bg: #101a16;
-  --admin-surface: #18251f;
-  --admin-surface-soft: #1e2e26;
-  --admin-border: #2a3b32;
-  --admin-text: #eaf3ec;
-  --admin-muted: #b6c6bd;
-  --admin-track: #33463b;
-  --admin-shadow: 0 18px 48px rgb(0 0 0 / 18%);
+  --admin-bg: #0d1713;
+  --admin-surface: #14231c;
+  --admin-surface-soft: #1a2d24;
+  --admin-border: rgba(222, 242, 228, .11);
+  --admin-text: #f2f7f2;
+  --admin-muted: #aebdb4;
+  --admin-track: #223a2e;
+  --admin-shadow: 0 24px 70px rgba(0, 0, 0, .38);
   background: var(--admin-bg);
   color: var(--admin-text);
 }
@@ -694,21 +693,21 @@
 .dark .admin-record,
 .dark .admin-stat-card,
 .dark .admin-insight-card {
-  border-color: #2a3b32;
-  background: #18251f;
-  color: #eaf3ec;
+  border-color: var(--admin-border);
+  background: var(--admin-surface);
+  color: var(--admin-text);
 }
 
 .dark .admin-auth-card h1,
 .dark .admin-page-heading h1,
 .dark .admin-panel h2,
 .dark .admin-record h3 {
-  color: #eaf3ec;
+  color: var(--admin-text);
 }
 
 .dark .admin-editor {
-  border-color: #2a3b32;
-  background: #18251f;
+  border-color: var(--admin-border);
+  background: var(--admin-surface);
 }
 
 .dark .admin-cms-field,
@@ -721,22 +720,22 @@
 .dark .admin-editor input,
 .dark .admin-editor select,
 .dark .admin-editor textarea {
-  border-color: #36493e;
-  background: #111b16;
-  color: #eaf3ec;
+  border-color: var(--admin-border);
+  background: var(--admin-bg);
+  color: var(--admin-text);
 }
 
 .dark .admin-cms-section {
-  border-color: #36493e;
-  background: #111b16;
+  border-color: var(--admin-border);
+  background: var(--admin-bg);
 }
 
 .dark .admin-cms-section summary {
-  color: #eaf3ec;
+  color: var(--admin-text);
 }
 
 .dark .admin-cms-section[open] summary {
-  border-color: #36493e;
+  border-color: var(--admin-border);
 }
 
 .dark .admin-page-heading > div > p:not(.eyebrow),
@@ -749,19 +748,19 @@
 .dark .admin-empty-state,
 .dark .admin-record__meta,
 .dark .admin-record__body {
-  color: #b6c6bd;
+  color: var(--admin-muted);
 }
 
 .dark .admin-text-button {
-  color: #9cdbc0;
+  color: #77d0a0;
 }
 
 .dark .admin-ring {
-  --ring-color: #79c4a4;
+  --ring-color: #77d0a0;
 }
 
 .dark .admin-ring--green {
-  --ring-color: #55b994;
+  --ring-color: #a9e9c6;
 }
 
 .dark .admin-ring--violet {
@@ -769,15 +768,15 @@
 }
 
 .dark .admin-callout {
-  border-color: #31503c;
-  background: #1c3023;
-  color: #c9e6d0;
+  border-color: var(--admin-border);
+  background: #1a2d24;
+  color: #a9e9c6;
 }
 
 .dark .admin-callout--warning {
   border-color: #594822;
   background: #302813;
-  color: #f2dfa9;
+  color: #ffb99f;
 }
 
 @media (max-width: 1050px) {

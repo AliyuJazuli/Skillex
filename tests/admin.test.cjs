@@ -398,6 +398,13 @@ test("contact messages go only through Gmail API and never enter an admin inbox 
       throw new Error(`Unexpected request: ${url}`);
     };
     try {
+      const oversized = await contactFunction.handler({
+        httpMethod: "POST",
+        body: JSON.stringify({ name: "Test", email: "reply@example.com", message: "x".repeat(8192) })
+      });
+      assert.equal(oversized.statusCode, 413);
+      assert.equal(calls.length, 0);
+
       const invalid = await contactFunction.handler({
         httpMethod: "POST",
         body: JSON.stringify({ name: "Test", email: "not-an-email", message: "Hello" })
@@ -466,7 +473,8 @@ test("invitation completion updates only the invited request matching its ID and
 test("public content endpoint reads only published owner-managed content", async () => {
   await withEnvironment({
     SUPABASE_URL: "https://example.supabase.co",
-    SUPABASE_SERVICE_ROLE_KEY: "service-role-test"
+    SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
+    SUPABASE_PUBLISHABLE_KEY: "publishable-test"
   }, async () => {
     const previousFetch = global.fetch;
     const calls = [];
@@ -506,7 +514,8 @@ test("public content endpoint reads only published owner-managed content", async
       assert.equal(pageResponse.statusCode, 200);
       assert.equal(JSON.parse(pageResponse.body).page.content["hero-title"], "A community of learners");
       assert.equal(calls[0].requestUrl.searchParams.get("published_at"), "not.is.null");
-      assert.equal(calls[0].options.headers.Authorization, "Bearer service-role-test");
+      assert.equal(calls[0].options.headers.apikey, "publishable-test");
+      assert.equal(calls[0].options.headers.Authorization, undefined);
 
       const announcementResponse = await publicContentFunction.handler({
         httpMethod: "GET",

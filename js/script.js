@@ -24,6 +24,18 @@ const STORAGE_KEYS = {
 };
 const ACCESS_REQUEST_STORAGE_KEY = "skillex-access-request";
 const ACCESS_REQUEST_EMAIL_KEY = "skillex-access-request-email";
+const catalogueCardTones = ["lime", "mint", "lilac"];
+for (let index = catalogueCardTones.length - 1; index > 0; index -= 1) {
+  const randomIndex = Math.floor(Math.random() * (index + 1));
+  [catalogueCardTones[index], catalogueCardTones[randomIndex]] = [
+    catalogueCardTones[randomIndex],
+    catalogueCardTones[index]
+  ];
+}
+
+function getCatalogueCardTone(index) {
+  return catalogueCardTones[index % catalogueCardTones.length];
+}
 
 function navigateTo(url, historyMode = "push") {
   if (typeof window.SkillexNavigate === "function") {
@@ -31,6 +43,21 @@ function navigateTo(url, historyMode = "push") {
   } else {
     window.location.href = url;
   }
+}
+
+function getCurrentRoutePath() {
+  const route = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
+  return `${route.pathname}${route.search}${route.hash}`;
+}
+
+function getLoginRequiredPath(feature, returnTo = "") {
+  const params = new URLSearchParams({ reason: "member-access", feature });
+  if (returnTo) params.set("returnTo", returnTo);
+  return `login.html?${params}`;
+}
+
+function requireMemberSignIn(feature, returnTo = getCurrentRoutePath(), historyMode = "push") {
+  navigateTo(getLoginRequiredPath(feature, returnTo), historyMode);
 }
 
 function showBackendStatus(message) {
@@ -41,7 +68,8 @@ function showBackendStatus(message) {
     status.dataset.backendStatus = "true";
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
-    document.querySelector("main")?.prepend(status);
+    [...document.querySelectorAll("main")]
+      .find((main) => !main.closest(".page-skeleton"))?.prepend(status);
   }
   status.textContent = message;
 }
@@ -51,16 +79,23 @@ function showToast(message, type = "info", duration = 5200) {
   if (!toast) {
     toast = document.createElement("div");
     toast.className = "app-toast";
+    toast.innerHTML = '<span class="app-toast__icon" aria-hidden="true">✓</span><span class="app-toast__message"></span><button class="app-toast__dismiss" type="button" data-toast-dismiss aria-label="Dismiss notification">×</button>';
     toast.setAttribute("role", "status");
     toast.setAttribute("aria-live", "polite");
     toast.setAttribute("aria-atomic", "true");
+    toast.addEventListener("click", (event) => {
+      if (!event.target.closest("[data-toast-dismiss]")) return;
+      window.clearTimeout(toastDismissTimer);
+      toast.classList.remove("is-visible");
+      toastRemovalTimer = window.setTimeout(() => toast.remove(), 320);
+    });
     document.body.append(toast);
   }
 
   window.clearTimeout(toastDismissTimer);
   window.clearTimeout(toastRemovalTimer);
   toast.className = `app-toast app-toast--${type}`;
-  toast.textContent = message;
+  toast.querySelector(".app-toast__message").textContent = message;
   requestAnimationFrame(() => toast.classList.add("is-visible"));
   toastDismissTimer = window.setTimeout(() => {
     toast.classList.remove("is-visible");
@@ -1919,6 +1954,7 @@ const skillEngine = window.SkillSwapLearningData?.createSkillCatalogEngine(skill
 const {
   buildSkillLearningPath: engineBuildSkillLearningPath,
   getSkillLessonEntries: engineGetSkillLessonEntries,
+  groupLessonsIntoUnits: engineGroupLessonsIntoUnits,
   getSkillCurriculumSections: engineGetSkillCurriculumSections,
   normalizeSkill: engineNormalizeSkill,
   getSkillById: engineGetSkillById
@@ -2070,7 +2106,8 @@ function buildSkillLearningPath(skill) {
     `Start with ${title}`,
     `Practice ${title}`,
     `Build a mini project with ${title}`,
-    `Review and improve your work`
+    `Review and improve your work`,
+    `Share what you learned`
   ];
 
   const lessonDetails = lessonTitles.map((lessonTitle, index) => ({
@@ -2125,6 +2162,10 @@ function getSkillLessonEntries(skill) {
   skill.curriculum = generated.curriculum;
   skill.lessons = generated.lessons;
   return generated.lessonDetails;
+}
+
+function groupLessonsIntoUnits(lessons) {
+  return engineGroupLessonsIntoUnits?.(lessons) || [];
 }
 
 function getSkillCurriculumSections(skill) {
@@ -2692,9 +2733,7 @@ function updateAuthLinks() {
     const navLinks = [...navActions.querySelectorAll("a[href]")];
     navLinks.forEach((link) => {
       const page = new URL(link.href, window.location.origin).pathname.split("/").pop();
-      if (page === "signup.html") {
-        link.dataset.auth = "request-access";
-      } else if (page === "login.html") {
+      if (page === "login.html") {
         link.dataset.auth = "login";
       } else if (page === "dashboard.html") {
         link.dataset.auth = "dashboard";
@@ -2702,15 +2741,6 @@ function updateAuthLinks() {
         link.dataset.auth = "settings";
       }
     });
-
-    if (!navActions.querySelector('[data-auth="dashboard"]')) {
-      const dashboardLink = document.createElement("a");
-      dashboardLink.href = "dashboard.html";
-      dashboardLink.className = "btn btn-sm";
-      dashboardLink.dataset.auth = "dashboard";
-      dashboardLink.textContent = "Dashboard";
-      navActions.append(dashboardLink);
-    }
 
     if (!navActions.querySelector('[data-auth="login"]')) {
       const loginLink = document.createElement("a");
@@ -2721,13 +2751,13 @@ function updateAuthLinks() {
       navActions.append(loginLink);
     }
 
-    if (!navActions.querySelector('[data-auth="request-access"]')) {
-      const requestLink = document.createElement("a");
-      requestLink.href = "signup.html";
-      requestLink.className = "btn btn-sm";
-      requestLink.dataset.auth = "request-access";
-      requestLink.textContent = "Request invitation";
-      navActions.prepend(requestLink);
+    if (!navActions.querySelector('[data-auth="profile"]')) {
+      const profileLink = document.createElement("a");
+      profileLink.href = "profile.html";
+      profileLink.className = "btn btn-sm";
+      profileLink.dataset.auth = "profile";
+      profileLink.textContent = "Profile";
+      navActions.append(profileLink);
     }
   }
 
@@ -2754,16 +2784,26 @@ function updateAuthLinks() {
   const profileElements = document.querySelectorAll('[data-auth="profile"]');
   const authOnlyElements = document.querySelectorAll('[data-auth="auth-only"]');
   const guestOnlyElements = document.querySelectorAll('[data-auth="guest-only"]');
+  const memberOnlyElements = document.querySelectorAll('[data-auth="member-only"]');
 
   loginElements.forEach((link) => {
     link.textContent = "Login";
     link.href = "login.html";
-    link.style.display = isLoggedIn || currentPage === "login.html" ? "none" : "";
+    link.style.display = isLoggedIn ? "none" : "";
   });
-  dashboardElements.forEach((link, index) => {
-    link.textContent = "Dashboard";
+  dashboardElements.forEach((link) => {
+    const label = link.querySelector("span");
+    const desktopLabel = link.dataset.desktopLabel;
+    const isQuickNavLink = Boolean(link.closest(".quick-nav__links"));
+    if (label) {
+      label.textContent = isQuickNavLink ? desktopLabel || "My learning" : "Dashboard";
+    } else {
+      link.textContent = "Dashboard";
+    }
     link.href = "dashboard.html";
-    link.style.display = isLoggedIn && index === 0 ? "" : "none";
+    const isDesktopPrimaryLink = Boolean(link.closest(".quick-nav__links:not(.quick-nav__menu)"));
+    if (isDesktopPrimaryLink) link.hidden = false;
+    link.style.display = isLoggedIn || isDesktopPrimaryLink ? "" : "none";
   });
   settingsElements.forEach((link, index) => {
     const label = link.querySelector("span");
@@ -2771,8 +2811,10 @@ function updateAuthLinks() {
     else link.textContent = "Settings";
     link.href = "settings.html";
     const isQuickNavLink = Boolean(link.closest(".quick-nav__links"));
-    if (isQuickNavLink) link.hidden = !isLoggedIn;
-    link.style.display = isLoggedIn && (isQuickNavLink || index === 0) ? "" : "none";
+    const isPrimaryLink = Boolean(link.closest(".quick-nav__links:not(.quick-nav__menu)"));
+    const isMenuLink = Boolean(link.closest(".quick-nav__menu"));
+    if (isQuickNavLink) link.hidden = !isLoggedIn && !isPrimaryLink && !isMenuLink;
+    link.style.display = isLoggedIn || isPrimaryLink || isMenuLink || index === 0 ? "" : "none";
     if (isLoggedIn && isQuickNavLink && link.getAttribute("aria-current") === "page") {
       const linksViewport = link.closest(".quick-nav__links");
       if (linksViewport) {
@@ -2799,9 +2841,11 @@ function updateAuthLinks() {
   guestOnlyElements.forEach((element) => {
     element.style.display = isLoggedIn ? "none" : "";
   });
+  memberOnlyElements.forEach((element) => {
+    element.hidden = !isLoggedIn;
+  });
 
   updateAccessRequestNavigation(accessRequest);
-
   // Update breadcrumb if it exists
   const breadcrumb = document.querySelector('.breadcrumb-user');
   if (breadcrumb) {
@@ -2821,6 +2865,7 @@ function updateAuthLinks() {
       el.style.display = 'none';
     }
   });
+  window.SkillexSyncQuickNavigation?.();
 }
 
 function applyTheme() {
@@ -2832,32 +2877,22 @@ function applyTheme() {
   document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
   document.documentElement.setAttribute("data-theme-preference", preference);
   document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#0A100D" : "#F4F7F2");
 
   if (themeToggle) {
     const icon = themeToggle.querySelector(".theme-toggle__icon");
     if (icon) {
-      icon.textContent = isDark ? "🌙" : "☀️";
+      icon.innerHTML = isDark
+        ? '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.5 8.5 0 1 0 20.5 15.5Z"/></svg>'
+        : '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>';
     }
     themeToggle.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
   }
-  const preferenceControl = document.getElementById("theme-preference");
-  if (preferenceControl) {
-    const preferences = ["system", "light", "dark"];
-    const labels = ["Follow system", "Light", "Dark"];
-    const index = preferences.indexOf(preference);
-    preferenceControl.value = String(index);
-    preferenceControl.setAttribute("aria-valuetext", labels[index]);
-    preferenceControl.closest(".theme-slider")?.style.setProperty("--theme-slider-progress", `${index * 50}%`);
-    const currentValue = document.getElementById("theme-current-value");
-    if (currentValue) currentValue.textContent = ["System", "Light", "Dark"][index];
-    document.querySelectorAll("[data-theme-label]").forEach((label, labelIndex) => {
-      if (labelIndex === index) {
-        label.dataset.active = "true";
-      } else {
-        delete label.dataset.active;
-      }
-    });
-  }
+  document.querySelectorAll('#settings-form input[name="theme"]').forEach((control) => {
+    control.checked = control.value === preference;
+  });
+  const currentValue = document.getElementById("theme-current-value");
+  if (currentValue) currentValue.textContent = preference[0].toUpperCase() + preference.slice(1);
 }
 
 function getThemePreference() {
@@ -2924,10 +2959,11 @@ if (navToggle && navLinks) {
 }
 
 function ensureProtectedAccess() {
-  const page = window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || window.location.pathname.split("/").pop();
-  const protectedPages = ["dashboard.html", "profile.html", "saved-skills.html", "settings.html"];
+  const route = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
+  const page = route.pathname.split("/").pop() || window.location.pathname.split("/").pop();
+  const protectedPages = ["dashboard.html", "profile.html", "saved-skills.html"];
   if (protectedPages.includes(page) && !getCurrentUser()) {
-    navigateTo("login.html", "replace");
+    requireMemberSignIn(page.replace(".html", ""), getCurrentRoutePath(), "replace");
     return false;
   }
   if (page === "login.html" && getCurrentUser()) {
@@ -2937,6 +2973,55 @@ function ensureProtectedAccess() {
   return true;
 }
 
+function showLoginRequirementNotice() {
+  const route = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
+  const params = route.searchParams;
+  if (params.get("reason") !== "member-access") return;
+
+  const notice = document.getElementById("login-required-notice");
+  if (!notice) return;
+  const featureLabels = {
+    dashboard: "your dashboard",
+    profile: "your profile",
+    "saved-skills": "your saved skills",
+    "save-skill": "save skills",
+    "peer-matches": "peer matches",
+    "skill-progress": "save your learning progress"
+  };
+  const feature = params.get("feature");
+  const destination = featureLabels[feature] || "this member feature";
+  notice.textContent = `A Skillex member account is required to access ${destination}. Log in below, or request an invitation from the membership panel.`;
+  notice.hidden = false;
+}
+
+function getPostLoginDestination() {
+  const route = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
+  const returnTo = route.searchParams.get("returnTo");
+  if (!returnTo) return "dashboard.html";
+
+  const allowedPages = new Set([
+    "browse.html",
+    "communities.html",
+    "dashboard.html",
+    "profile.html",
+    "saved-skills.html",
+    "skill.html",
+    "swap.html"
+  ]);
+  let target;
+  try {
+    target = new URL(returnTo, window.location.origin);
+  } catch (error) {
+    console.error("Could not restore the page requested before login:", error);
+    return "dashboard.html";
+  }
+  const page = target.pathname.slice(1);
+  if (target.origin !== window.location.origin || target.pathname !== `/${page}` || !allowedPages.has(page)) {
+    return "dashboard.html";
+  }
+  return `${page}${target.search}${target.hash}`;
+}
+
 function attachBrowseInteractions() {
   const searchInput = document.querySelector(".skill-search");
   const browseGrid = document.querySelector(".browse-grid");
@@ -2944,19 +3029,22 @@ function attachBrowseInteractions() {
   const filterTags = document.querySelectorAll(".filter-tag");
   const mentorPanel = document.querySelector(".mentor-panel");
   let activeFilter = "all";
+  const routeUrl = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
+  const initialSearch = routeUrl.searchParams.get("q") || "";
+  if (searchInput && initialSearch) searchInput.value = initialSearch;
 
   function renderPeerMatchPrompt() {
     if (!mentorPanel) return;
     mentorPanel.innerHTML = getCurrentUser()
       ? `<h3>Find peer matches</h3><p>Use your profile skills to connect with real Skillex members through Skill Swap.</p><a href="swap.html" class="btn btn-small">Open Skill Swap</a>`
-      : `<h3>Find peer matches</h3><p>Sign in and add your skills to discover real Skillex members with shared interests.</p><a href="login.html" class="btn btn-small">Login to find peers</a>`;
+      : `<h3>Find peer matches</h3><p>Sign in and add your skills to discover real Skillex members with shared interests.</p><a href="${getLoginRequiredPath("peer-matches", "browse.html")}" class="btn btn-small">Login to find peers</a>`;
   }
 
   function renderCatalogCards() {
     if (!browseGrid) return;
 
-    browseGrid.innerHTML = skillCatalog.map((skill) => `
-      <article class="skill-card" data-skill-id="${skill.id}" data-category="${skill.category}" data-title="${skill.title}">
+    browseGrid.innerHTML = skillCatalog.map((skill, index) => `
+      <article class="skill-card" data-card-tone="${getCatalogueCardTone(index)}" data-skill-id="${skill.id}" data-category="${skill.category}" data-title="${skill.title}">
         <div class="skill-card__top">
           <h3>${skill.title}</h3>
           <span class="pill">${skill.level}</span>
@@ -2968,6 +3056,7 @@ function attachBrowseInteractions() {
         </div>
       </article>
     `).join("");
+    browseGrid.setAttribute("aria-busy", "false");
 
     browseGrid.querySelectorAll(".skill-card").forEach((card) => {
       const skillId = card.dataset.skillId;
@@ -2996,7 +3085,7 @@ function attachBrowseInteractions() {
         const currentUser = getCurrentUser();
 
         if (!currentUser) {
-          navigateTo("login.html");
+          requireMemberSignIn("save-skill");
           return;
         }
 
@@ -3057,6 +3146,7 @@ function attachBrowseInteractions() {
     }
   }
 
+  window.SkillexRefreshBrowse = renderCatalogCards;
   searchInput?.addEventListener("input", applyFilters);
 
   filterTags.forEach((tag) => {
@@ -3255,6 +3345,7 @@ function renderSkillDetailPage() {
       level: level.charAt(0).toUpperCase() + level.slice(1),
     }))
   );
+  const courseUnits = groupLessonsIntoUnits(courseLessons);
 
   if (!progress.activeLesson && courseLessons.length) {
     saveSkillProgress(skill.id, { activeLesson: courseLessons[0].title });
@@ -3275,15 +3366,7 @@ function renderSkillDetailPage() {
       <p class="active-lesson">Current lesson: <strong>${progress.activeLesson || courseLessons[0]?.title || skill.lessons[0]}</strong></p>
       <h3>Course roadmap</h3>
       <ol class="roadmap-list">${(skill.roadmap || []).map((step) => `<li>${step}</li>`).join("")}</ol>
-      <h3>Learning path</h3>
-      <div class="curriculum-grid">
-        ${curriculumSections.map(([level, lessons]) => `
-          <div class="curriculum-card">
-            <div class="module-level">${level.charAt(0).toUpperCase() + level.slice(1)}</div>
-            <ul>${lessons.map((lesson) => `<li>${lesson.title}</li>`).join("")}</ul>
-          </div>
-        `).join("")}
-      </div>
+      <p class="course-unit-count">${courseUnits.length} learning units · ${courseLessons.length} authored topics</p>
       <h3>Projects you will build</h3>
       <ul class="course-project-list">${(skill.projects || skill.practice || []).map((item) => `<li>${item}</li>`).join("")}</ul>
       <div class="detail-actions">
@@ -3304,7 +3387,7 @@ function renderSkillDetailPage() {
     document.getElementById("save-skill-btn")?.addEventListener("click", () => {
       const currentUser = getCurrentUser();
       if (!currentUser) {
-        navigateTo("login.html");
+        requireMemberSignIn("save-skill");
         return;
       }
       const saved = getSavedSkills();
@@ -3331,29 +3414,73 @@ function renderSkillDetailPage() {
   }
 
   const activeLessonTitle = getSkillProgress(skill.id).activeLesson;
-  if (courseOverview) courseOverview.hidden = lessonViewActive;
+  if (courseOverview) courseOverview.hidden = false;
+  if (detailContainer) detailContainer.hidden = lessonViewActive;
   if (lessonView) lessonView.hidden = !lessonViewActive;
   if (lessonViewActive && activeLessonTitle) renderLessonContent(skill, activeLessonTitle);
 
   if (lessonList) {
     const lessonEntries = courseLessons.length ? courseLessons : skill.lessonDetails || skill.lessons.map((lesson) => ({ title: lesson, description: "Continue building practical experience with this lesson." }));
-    lessonList.innerHTML = lessonEntries
-      .map((lesson) => {
-        const lessonTitle = lesson.title;
-        const isCompleted = progress.completedLessons?.includes(lessonTitle);
-        const isActive = progress.activeLesson === lessonTitle;
-        const lessonNumber = String(lessonEntries.indexOf(lesson) + 1).padStart(2, "0");
+    const units = groupLessonsIntoUnits(lessonEntries);
+    lessonList.innerHTML = units
+      .map((unit) => {
+        const completedTopics = unit.lessons.filter((lesson) => progress.completedLessons?.includes(lesson.title)).length;
+        const isComplete = completedTopics === unit.lessons.length;
+        const isActive = unit.lessons.some((lesson) => lesson.title === progress.activeLesson);
+        const isExpanded = isActive || unit.number === 1;
+        const nextLesson = unit.lessons.find((lesson) => !progress.completedLessons?.includes(lesson.title)) || unit.lessons[0];
+        const topicSummary = unit.lessons.map((lesson) => lesson.title).join(" · ");
         return `
-          <div class="lesson-item ${isCompleted ? "is-complete" : ""}">
-            <button class="lesson-link" data-lesson="${escapeHTML(lessonTitle)}" type="button" ${isActive ? 'aria-current="step"' : ""}>
-              <span class="lesson-item__number">${lessonNumber}</span>
-              <span class="lesson-item__copy"><strong>${escapeHTML(lessonTitle)}</strong><small>${escapeHTML(lesson.description || lesson.level || "Guided lesson")}</small></span>
-              <span class="lesson-item__status">${isCompleted ? "Complete" : isActive ? "Continue" : "Start"}</span>
-            </button>
-          </div>
+          <article class="course-unit ${isComplete ? "is-complete" : ""} ${isActive ? "is-active" : ""}">
+            <div class="course-unit__header">
+              <button class="course-unit__open" data-unit-open="${unit.number}" type="button">
+                <span class="lesson-item__number">${String(unit.number).padStart(2, "0")}</span>
+                <span class="lesson-item__copy"><strong>Unit ${unit.number} · ${escapeHTML(unit.title)}</strong><small>${unit.lessons.length} ${unit.lessons.length === 1 ? "topic" : "topics"}: ${escapeHTML(topicSummary)}</small></span>
+                <span class="lesson-item__status">${isComplete ? "Complete" : `${completedTopics} of ${unit.lessons.length} done`}</span>
+              </button>
+              <button class="course-unit__toggle" type="button" aria-expanded="${isExpanded}" aria-controls="course-unit-topics-${escapeHTML(skill.id)}-${unit.number}">${isExpanded ? "Hide topics" : "Show topics"}</button>
+            </div>
+            <div class="course-unit__topics" id="course-unit-topics-${escapeHTML(skill.id)}-${unit.number}" ${isExpanded ? "" : "hidden"}>
+              ${unit.lessons.map((lesson, index) => {
+                const isCompleted = progress.completedLessons?.includes(lesson.title);
+                const isTopicActive = progress.activeLesson === lesson.title;
+                return `<div class="lesson-item ${isCompleted ? "is-complete" : ""}">
+                  <button class="lesson-link" data-lesson="${escapeHTML(lesson.title)}" type="button" ${isTopicActive ? 'aria-current="step"' : ""}>
+                    <span class="lesson-item__number">${String(index + 1).padStart(2, "0")}</span>
+                    <span class="lesson-item__copy"><strong>${escapeHTML(lesson.title)}</strong><small>${escapeHTML(lesson.description || lesson.level || "Guided topic")}</small></span>
+                    <span class="lesson-item__status">${isCompleted ? "Complete" : isTopicActive ? "Continue" : "Start"}</span>
+                  </button>
+                </div>`;
+              }).join("")}
+            </div>
+          </article>
         `;
       })
       .join("");
+
+    lessonList.querySelectorAll("[data-unit-open]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const unit = units.find((entry) => entry.number === Number(button.dataset.unitOpen));
+        const targetLesson = unit?.lessons.find((lesson) => !getSkillProgress(skill.id).completedLessons?.includes(lesson.title))
+          || unit?.lessons[0];
+        if (!targetLesson) return;
+        lessonViewActive = true;
+        suppressAutoLesson = false;
+        saveSkillProgress(skill.id, { activeLesson: targetLesson.title });
+        renderSkillDetailPage();
+      });
+    });
+
+    lessonList.querySelectorAll(".course-unit__toggle").forEach((button) => {
+      button.addEventListener("click", () => {
+        const expanded = button.getAttribute("aria-expanded") === "true";
+        const topics = document.getElementById(button.getAttribute("aria-controls"));
+        if (!topics) return;
+        button.setAttribute("aria-expanded", String(!expanded));
+        button.textContent = expanded ? "Show topics" : "Hide topics";
+        topics.hidden = expanded;
+      });
+    });
 
     lessonList.querySelectorAll('.lesson-link').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3385,6 +3512,7 @@ function showCourseOverview() {
 lessonRenderer = window.SkillSwapLearningUI?.createLessonRenderer({
   getSkillById,
   getSkillLessonEntries,
+  groupLessonsIntoUnits,
   getSkillCurriculumSections,
   getSkillProgress,
   saveSkillProgress,
@@ -3412,7 +3540,7 @@ async function handleLoginSubmit(event) {
     saveCurrentUser(profile);
     await hydrateUserData(profile.id);
     savePendingToast("Welcome back. You are now signed in.", "success");
-    navigateTo("dashboard.html");
+    navigateTo(getPostLoginDestination());
   } catch (error) {
     const message = error?.message || "Unable to log in. Please check your details and try again.";
     if (status) status.textContent = message;
@@ -3715,7 +3843,7 @@ function saveStoredAccessRequest(request) {
 }
 
 function updateAccessRequestNavigation(request = getStoredAccessRequest()) {
-  const nav = document.querySelector(".quick-nav__links");
+  const nav = document.querySelector(".quick-nav__menu");
   if (!nav) return;
   let link = nav.querySelector("[data-access-request-status-link]");
   if (!request?.token || request.status === "sending") {
@@ -4015,18 +4143,15 @@ function attachAuthForms() {
   profileForm?.addEventListener("submit", handleProfileSubmit);
   passwordChangeForm?.addEventListener("submit", handleSettingsPasswordSubmit);
   document.getElementById("settings-reset-password")?.addEventListener("click", handleSettingsPasswordReset);
-  settingsForm?.addEventListener("input", (event) => {
-    if (event.target.id !== "theme-preference") return;
+  settingsForm?.addEventListener("change", (event) => {
+    if (event.target.name !== "theme") return;
     try {
-      const preferences = ["system", "light", "dark"];
-      const labels = ["Follow system", "Light", "Dark"];
-      const preference = preferences[Number(event.target.value)];
-      setThemePreference(preference);
+      setThemePreference(event.target.value);
       const status = document.getElementById("theme-preference-status");
       if (status) {
-        status.textContent = preference === "system"
+        status.textContent = event.target.value === "system"
           ? "Follow system updates automatically when your device appearance changes."
-          : `${labels[Number(event.target.value)]} appearance selected.`;
+          : `${event.target.value[0].toUpperCase()}${event.target.value.slice(1)} appearance selected.`;
       }
     } catch (error) {
       showToast(error.message || "Unable to update appearance.", "error");
@@ -4304,60 +4429,119 @@ function saveSwapRequests(requests) {
   writeStorage(STORAGE_KEYS.swapRequests, requests);
 }
 
+function splitSkillGoals(value) {
+  return String(value || "").split(/[,;\n]/).map((skill) => skill.trim()).filter(Boolean);
+}
+
+function includeSkillGoal(goals, skill) {
+  const current = splitSkillGoals(goals);
+  if (!current.some((entry) => entry.toLocaleLowerCase() === skill.toLocaleLowerCase())) {
+    current.push(skill);
+  }
+  return current.join(", ");
+}
+
+function getSwapSkill(value) {
+  const label = String(value || "").trim().replace(/\s+/g, " ");
+  const skillId = findSkillId(label);
+  return {
+    skillId,
+    customSkill: skillId ? "" : label,
+    label: skillId ? getSkillById(skillId)?.title || label : label
+  };
+}
+
 function attachSwapPage() {
   const form = document.getElementById("swap-form");
   if (!form) return;
-  const learnSelect = document.getElementById("swap-learn");
-  const teachSelect = document.getElementById("swap-teach");
+  const learnInput = document.getElementById("swap-learn");
+  const teachInput = document.getElementById("swap-teach");
   const status = document.getElementById("swap-status");
   const options = skillCatalog.map((skill) => `<option value="${escapeHTML(skill.title)}">${escapeHTML(skill.title)}</option>`).join("");
-  learnSelect.innerHTML = `<option value="">Select a skill</option>${options}`;
-  teachSelect.innerHTML = `<option value="">Select a skill</option>${options}`;
+  const skillOptions = document.getElementById("swap-skill-options");
+  if (skillOptions) skillOptions.innerHTML = options;
   const user = getCurrentUser();
   if (user) {
-    const learnSuggestion = skillCatalog.find((skill) => (user.learnGoals || "").toLowerCase().includes(skill.title.toLowerCase()));
-    const teachSuggestion = skillCatalog.find((skill) => (user.teachGoals || "").toLowerCase().includes(skill.title.toLowerCase()));
-    if (learnSuggestion) learnSelect.value = learnSuggestion.title;
-    if (teachSuggestion) teachSelect.value = teachSuggestion.title;
+    learnInput.value = splitSkillGoals(user.learnGoals)[0] || "";
+    teachInput.value = splitSkillGoals(user.teachGoals)[0] || "";
   }
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!learnSelect.value || !teachSelect.value) {
+    const learnSkill = getSwapSkill(learnInput.value);
+    const teachSkill = getSwapSkill(teachInput.value);
+    if (!learnSkill.label || !teachSkill.label) {
       status.textContent = "Choose a skill to learn and a skill to share.";
       return;
     }
-    renderSwapMatches(learnSelect.value, teachSelect.value, new FormData(form).get("message"));
-    status.textContent = "Matches with a shared skill are shown first, with two-way exchanges ranked highest.";
+    if ([learnInput.value, teachInput.value].some((value) => /[,;\n]/.test(value))) {
+      status.textContent = "Enter one skill per field. Use a single skill name without commas or semicolons.";
+      return;
+    }
+    const currentUser = getCurrentUser();
+    if (!currentUser?.id) {
+      status.innerHTML = `Sign in to save your skills and find real member matches. <a href="${getLoginRequiredPath("skill-progress", getCurrentRoutePath())}">Log in</a>`;
+      return;
+    }
+
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    status.textContent = "Saving your skills and searching for peers…";
+    try {
+      const learnGoals = includeSkillGoal(currentUser.learnGoals, learnSkill.label);
+      const teachGoals = includeSkillGoal(currentUser.teachGoals, teachSkill.label);
+      await backend.saveProfileSkills(currentUser.id, learnGoals, teachGoals, skillCatalog);
+      saveCurrentUser({ ...currentUser, learnGoals, teachGoals });
+      const loaded = await renderSwapMatches(
+        learnSkill,
+        teachSkill,
+        new FormData(form).get("message")?.toString().trim() || ""
+      );
+      status.textContent = loaded
+        ? "Your skills are saved to your profile and your matches are up to date."
+        : "Your skills are saved, but matches could not be loaded. Try again.";
+    } catch (error) {
+      reportBackendError(error, "save your exchange skills");
+      status.textContent = error?.message || "We couldn't save your skills. Please try again.";
+    } finally {
+      if (submit) submit.disabled = false;
+    }
   });
   renderSwapRequests();
 }
 
-function renderSwapMatches(learnSkill, teachSkill, message) {
+function renderSwapMatchSkeletons() {
+  return Array.from({ length: 2 }, () => `
+    <article class="swap-match-skeleton" aria-hidden="true">
+      <span></span><span></span><span></span><span></span>
+    </article>`).join("");
+}
+
+async function renderSwapMatches(learnSkill, teachSkill, message) {
   const target = document.getElementById("swap-matches");
-  if (!target) return;
+  if (!target) return false;
   const currentUser = getCurrentUser();
-  const learnSkillId = findSkillId(learnSkill);
-  const teachSkillId = findSkillId(teachSkill);
-  if (!currentUser?.id || !learnSkillId || !teachSkillId) {
-    target.innerHTML = `<p class="status-pill">Sign in and select skills from the catalog to find a peer.</p>`;
-    return;
+  if (!currentUser?.id || !learnSkill?.label || !teachSkill?.label) {
+    target.innerHTML = `<p class="status-pill">Sign in and choose two skills to find a peer.</p>`;
+    return false;
   }
-  target.innerHTML = `<p class="status-pill">Searching Skillex members…</p>`;
-  backend.loadMatches(currentUser.id).then((entries) => {
-    const matches = backend.rankMatches(entries, learnSkillId, teachSkillId);
+  target.setAttribute("aria-busy", "true");
+  target.innerHTML = renderSwapMatchSkeletons();
+  try {
+    const entries = await backend.loadMatches(currentUser.id);
+    const matches = backend.rankMatches(entries, learnSkill, teachSkill);
     if (!matches.length) {
-      target.innerHTML = `<p class="status-pill">No members share either selected skill yet. Add your skills to your profile and check again later.</p>`;
-      return;
+      target.innerHTML = `<div class="swap-empty-state"><strong>No members share these skills yet.</strong><p>Your skills are on your profile now. Try another skill or check back later.</p></div>`;
+      return true;
     }
     target.innerHTML = matches.map((peer) => `
       <article class="skill-card">
         <div class="skill-card__top"><h3>${escapeHTML(peer.name)}</h3></div>
         <p>${escapeHTML(peer.bio || "Skillex member")}</p>
         <p><strong>${peer.score === 3 ? "Strong exchange match" : peer.score === 2 ? "Skill exchange match" : "Shared skill match"}</strong></p>
-        <p>Skills in common: ${peer.matchedSkills.map((id) => escapeHTML(getSkillById(id)?.title || id)).join(", ")}</p>
-        <p>Skills offered: ${peer.teaches.map((id) => escapeHTML(getSkillById(id)?.title || id)).join(", ") || "Not specified"}</p>
-        <p>Wants to learn: ${peer.learns.map((id) => escapeHTML(getSkillById(id)?.title || id)).join(", ") || "Not specified"}</p>
-        <div class="skill-card__actions"><button class="btn btn-small send-swap-btn" data-peer="${escapeHTML(peer.id)}" data-learn="${escapeHTML(learnSkillId)}" data-teach="${escapeHTML(teachSkillId)}" type="button">Send swap request</button></div>
+        <p>Skills in common: ${peer.matchedSkills.map((skill) => escapeHTML(getSkillById(skill)?.title || skill)).join(", ")}</p>
+        <p>Skills offered: ${peer.teaches.map((skill) => escapeHTML(getSkillById(skill)?.title || skill)).join(", ") || "Not specified"}</p>
+        <p>Wants to learn: ${peer.learns.map((skill) => escapeHTML(getSkillById(skill)?.title || skill)).join(", ") || "Not specified"}</p>
+        <div class="skill-card__actions"><button class="btn btn-small send-swap-btn" data-peer="${escapeHTML(peer.id)}" data-learn-id="${escapeHTML(learnSkill.skillId)}" data-learn-custom="${escapeHTML(learnSkill.customSkill)}" data-teach-id="${escapeHTML(teachSkill.skillId)}" data-teach-custom="${escapeHTML(teachSkill.customSkill)}" type="button">Send swap request</button></div>
       </article>`).join("");
     target.querySelectorAll(".send-swap-btn").forEach((button) => button.addEventListener("click", async () => {
       button.disabled = true;
@@ -4372,10 +4556,13 @@ function renderSwapMatches(learnSkill, teachSkill, message) {
         await backend.createSwapRequest({
           requesterId: currentUser.id,
           receiverId: button.dataset.peer,
-          learnSkillId: button.dataset.learn,
-          teachSkillId: button.dataset.teach,
+          learnSkillId: button.dataset.learnId,
+          teachSkillId: button.dataset.teachId,
+          learnCustomSkill: button.dataset.learnCustom,
+          teachCustomSkill: button.dataset.teachCustom,
           message
         });
+        window.__SKILLEX_USER_DATA_CACHE = null;
         await hydrateUserData(currentUser.id);
         renderSwapRequests();
         button.textContent = "Request sent";
@@ -4384,10 +4571,17 @@ function renderSwapMatches(learnSkill, teachSkill, message) {
         button.disabled = false;
       }
     }));
-  }).catch((error) => {
+    return true;
+  } catch (error) {
     reportBackendError(error, "search for members");
-    target.innerHTML = `<p class="status-pill">We couldn't load member matches. Please try again.</p>`;
-  });
+    target.innerHTML = `<div class="swap-empty-state"><strong>We couldn't load member matches.</strong><button class="btn btn-small" type="button" data-match-retry>Try again</button></div>`;
+    target.querySelector("[data-match-retry]")?.addEventListener("click", () => {
+      renderSwapMatches(learnSkill, teachSkill, message);
+    });
+    return false;
+  } finally {
+    target.removeAttribute("aria-busy");
+  }
 }
 
 function renderSwapRequests() {
@@ -4774,12 +4968,201 @@ async function hydrateCourseCatalog() {
   skillCatalog.splice(0, skillCatalog.length, ...merged);
 }
 
+function renderHomePage(isLoading = false) {
+  const card = document.getElementById("home-hero-card");
+  const featured = document.getElementById("home-featured-skills");
+  const popular = document.getElementById("home-popular");
+
+  if (featured) {
+    featured.setAttribute("aria-busy", String(isLoading));
+  }
+  if (card) {
+    card.setAttribute("aria-busy", String(isLoading));
+  }
+
+  if (isLoading) {
+    if (card) {
+      card.innerHTML = `
+        <div class="hero-preview__loading" role="status" aria-live="polite">
+          <span class="hero-preview__loading-line hero-preview__loading-line--title"></span>
+          <span class="hero-preview__loading-panel"></span>
+          <span class="hero-preview__loading-line hero-preview__loading-line--action"></span>
+        </div>`;
+    }
+    if (featured && skillCatalog.length) {
+      featured.setAttribute("aria-busy", "false");
+      featured.innerHTML = skillCatalog.slice(0, 6).map((skill, index) => `
+        <article class="skill-card ${index === 0 ? "skill-card--featured" : ""}" data-card-tone="${getCatalogueCardTone(index)}">
+          <h3>${escapeHTML(skill.title)}</h3>
+          <p>${escapeHTML(skill.description || "")}</p>
+          <a class="skill-card__open" href="skill.html?skill=${encodeURIComponent(skill.id)}">Explore course <span aria-hidden="true">→</span></a>
+        </article>`).join("");
+    }
+    if (popular && skillCatalog.length) {
+      popular.innerHTML = `Popular: ${skillCatalog.slice(0, 3).map((skill) =>
+        `<a href="browse.html?q=${encodeURIComponent(skill.title)}">${escapeHTML(skill.title)}</a>`
+      ).join(" · ")}`;
+    }
+    return;
+  }
+
+  if (window.__SKILLEX_CATALOG_LOAD_FAILED || !skillCatalog.length) {
+    if (card) {
+      card.setAttribute("aria-busy", "false");
+      card.innerHTML = '<div class="hero-preview__empty"><h2 id="exchange-board-title">Catalogue unavailable</h2><p>Course information could not be loaded.</p><a class="hero-preview__action" href="browse.html">Try Browse skills</a></div>';
+    }
+    if (featured) {
+      featured.setAttribute("aria-busy", "false");
+      featured.innerHTML = '<p class="browse-loading" role="status">Course information could not be loaded. Try Browse skills.</p>';
+    }
+    if (popular) {
+      popular.textContent = "Course information unavailable";
+    }
+    return;
+  }
+
+  const courses = skillCatalog.slice(0, 6);
+  if (featured) {
+    featured.setAttribute("aria-busy", "false");
+    featured.innerHTML = courses.map((skill, index) => `
+      <article class="skill-card ${index === 0 ? "skill-card--featured" : ""}" data-card-tone="${getCatalogueCardTone(index)}">
+        <h3>${escapeHTML(skill.title)}</h3>
+        <p>${escapeHTML(skill.description || "")}</p>
+        <a class="skill-card__open" href="skill.html?skill=${encodeURIComponent(skill.id)}">Explore course <span aria-hidden="true">→</span></a>
+      </article>`).join("");
+  }
+
+  if (popular) {
+    popular.innerHTML = `Popular: ${skillCatalog.slice(0, 3).map((skill) =>
+      `<a href="browse.html?q=${encodeURIComponent(skill.title)}">${escapeHTML(skill.title)}</a>`
+    ).join(" · ")}`;
+  }
+
+  if (!card) return;
+  card.setAttribute("aria-busy", "false");
+  const user = getCurrentUser();
+
+  if (!user?.id) {
+    const course = courses[0];
+    card.innerHTML = `
+      <div class="hero-preview__public">
+        <p>Featured course</p>
+        <h2 id="exchange-board-title">${escapeHTML(course.title)}</h2>
+        ${course.description ? `<p class="hero-preview__description">${escapeHTML(course.description)}</p>` : ""}
+        <a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">Explore course <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="hero-preview__exchange-gate">
+        <strong>Skill exchanges are available to members.</strong>
+        <div class="hero-preview__exchange-actions">
+          <a href="signup.html">Request invitation</a>
+          <a href="login.html">Log in</a>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const progressMap = getSkillProgressMap();
+  const saved = getSavedSkills();
+  const recent = getRecentlyViewed();
+  const activeId = recent.find((id) => progressMap[id])
+    || saved.find((id) => progressMap[id])
+    || Object.keys(progressMap).find((id) => progressMap[id]?.completedLessons?.length
+      || progressMap[id]?.activeLesson);
+  const course = activeId ? getSkillById(activeId) : null;
+
+  if (!course) {
+    card.innerHTML = `
+      <div class="hero-preview__member-empty">
+        <h2 id="exchange-board-title">Your learning space is ready.</h2>
+        <p>Choose a skill to begin your first lesson.</p>
+        <a class="hero-preview__action" href="browse.html">Explore skills <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="hero-preview__exchange-gate" id="home-exchange-board" role="status" aria-live="polite">
+        Loading exchange information…
+      </div>`;
+    renderHomeExchangePanel();
+    return;
+  }
+
+  const progress = getSkillProgress(course.id);
+  const completedLessons = Array.isArray(progress.completedLessons) ? progress.completedLessons : [];
+  const lessonSource = course.lessonDetails?.length
+    ? course.lessonDetails
+    : (course.lessons || []).map((title) => ({ title }));
+  const completedTitles = new Set(completedLessons);
+  const completedCount = lessonSource.filter((lesson) =>
+    completedTitles.has(typeof lesson === "string" ? lesson : lesson.title)
+  ).length;
+  const totalCount = lessonSource.length;
+  const nextLesson = lessonSource.find((lesson) => {
+    const title = typeof lesson === "string" ? lesson : lesson.title;
+    return !completedTitles.has(title);
+  });
+  const nextTitle = nextLesson
+    ? (typeof nextLesson === "string" ? nextLesson : nextLesson.title)
+    : "";
+  const percent = totalCount ? Math.min(100, Math.round((completedCount / totalCount) * 100)) : 0;
+
+  card.innerHTML = `
+    <div class="hero-preview__head">
+      <div>
+        <small>Your learning</small>
+        <h2 id="exchange-board-title">${escapeHTML(course.title)}</h2>
+      </div>
+      ${saved.includes(course.id) ? '<span class="hero-preview__bookmark" aria-label="Saved course">Saved</span>' : ""}
+    </div>
+    ${totalCount ? `
+      <div class="hero-preview__progress">
+        <p>${completedCount} of ${totalCount} lessons complete</p>
+        <h3>${escapeHTML(course.title)}</h3>
+        ${nextTitle ? `<p class="hero-preview__next-lesson">${escapeHTML(nextTitle)}</p>` : ""}
+        <div class="hero-preview__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div>
+      </div>` : ""}
+    ${nextTitle ? `<a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">Continue learning <span aria-hidden="true">→</span></a>`
+      : `<a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">Review course <span aria-hidden="true">→</span></a>`}
+    <div class="hero-preview__exchange-gate" id="home-exchange-board" role="status" aria-live="polite">
+      Loading exchange information…
+    </div>`;
+  renderHomeExchangePanel();
+}
+
+async function renderHomeExchangePanel() {
+  const panel = document.getElementById("home-exchange-board");
+  if (!panel) return;
+  const user = getCurrentUser();
+  if (!user?.id) return;
+  panel.innerHTML = '<span>Loading exchange information…</span>';
+  try {
+    const entries = await backend.loadMatches(user.id);
+    if (document.getElementById("home-exchange-board") !== panel) return;
+    if (!Array.isArray(entries) || !entries.length) {
+      panel.innerHTML = `
+        <strong>Set what you want to learn and teach to find compatible members.</strong>
+        <a href="swap.html">Set exchange goals</a>`;
+      return;
+    }
+    panel.innerHTML = entries.slice(0, 3).map((entry) => {
+      const name = typeof entry.name === "string" ? entry.name : "";
+      const skill = skillCatalog.find((item) => item.id === entry.skill_id)?.title || entry.skillTitle || entry.skill_id || "";
+      return `<article class="home-match-row">${name ? `<strong>${escapeHTML(name)}</strong>` : ""}${skill ? `<span>${escapeHTML(skill)}</span>` : ""}</article>`;
+    }).join("");
+  } catch (error) {
+    console.error("Could not load home exchange information:", error);
+    if (document.getElementById("home-exchange-board") !== panel) return;
+    panel.innerHTML = '<strong>Exchange information could not be loaded.</strong><button type="button" data-home-exchange-retry>Try again</button>';
+    panel.querySelector("[data-home-exchange-retry]")?.addEventListener("click", renderHomeExchangePanel);
+  }
+}
+
 function initializePage() {
   updateAuthLinks();
   if (!ensureProtectedAccess()) return;
   const page = window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || "";
+  if (page === "login.html") showLoginRequirementNotice();
+  if (page === "index.html") renderHomePage(true);
   applyAccessibilityPreferences();
   syncSettingsPreferences();
+  window.SkillexSettingsNavigation?.initialize();
   window.SkillexAppLifecycle?.initSettings();
   initializeSwapNotifications(["dashboard.html", "swap.html", "settings.html"].includes(page));
   attachFormDrafts();
@@ -4827,41 +5210,85 @@ async function initializeApp() {
   };
 
   const page = window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || "";
-  const quickPublicPages = new Set([
+  const immediatePages = new Set([
     "index.html",
     "about.html",
     "contact.html",
     "privacy.html",
+    "settings.html",
+    "swap.html",
+    "communities.html",
+    "login.html",
     "signup.html",
+    "complete-profile.html",
+    "forgot-password.html",
+    "reset-password.html",
     "terms.html"
   ]);
-  if (quickPublicPages.has(page)) {
+  const protectedPages = new Set(["dashboard.html", "profile.html", "saved-skills.html"]);
+  const coursePages = new Set(["browse.html", "skill.html", "dashboard.html", "saved-skills.html"]);
+  const userDataPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "settings.html", "swap.html", "communities.html"]);
+  const currentUser = getCurrentUser();
+  if (immediatePages.has(page) || (protectedPages.has(page) && currentUser?.id)) {
     initializePage();
     window.SkillexPageSkeleton?.hide();
-    Promise.resolve().then(async () => {
+    const pageAtStart = window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || page;
+    const isCurrentPage = () => (window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || "") === pageAtStart;
+    Promise.resolve().then(() => {
+      const sessionTask = (async () => {
+      let userId = "";
       try {
         const session = await backend.getSession();
         clearAuthCallbackUrl();
         if (!session) {
           saveCurrentUser(null);
         } else {
-          const user = session.user;
-          const email = user.email || "";
-          const metadata = user.user_metadata || {};
-          saveCurrentUser({
-            id: user.id,
-            email,
-            name: metadata.display_name || email.split("@")[0] || "Learner",
-            role: metadata.role || "Learner"
-          });
+          const profile = await backend.loadProfile(session.user, skillCatalog);
+          saveCurrentUser(profile);
+          userId = profile.id;
         }
-        updateAuthLinks();
       } catch (error) {
         reportBackendError(error, "connect to Skillex");
         saveCurrentUser(null);
         clearAuthCallbackUrl();
-        updateAuthLinks();
       }
+      updateAuthLinks();
+      if (!ensureProtectedAccess()) return;
+      if (!userId && getCurrentUser()?.id) userId = getCurrentUser().id;
+      if (userId && userDataPages.has(pageAtStart)) {
+        try {
+          await hydrateUserData(userId);
+        } catch (error) {
+          reportBackendError(error, "load Skillex learning data");
+        }
+      }
+      if (!isCurrentPage()) return;
+      if (pageAtStart === "index.html") renderHomePage(false);
+      if (pageAtStart === "dashboard.html") renderDashboard();
+      if (pageAtStart === "saved-skills.html") renderSavedSkillsPage();
+      if (pageAtStart === "swap.html") renderSwapRequests();
+      if (pageAtStart === "communities.html") {
+        renderCommunities();
+        renderCommunityDashboard();
+      }
+      })();
+      const courseTask = (async () => {
+      if (!coursePages.has(pageAtStart) && pageAtStart !== "index.html") return;
+      try {
+        await hydrateCourseCatalog();
+        window.__SKILLEX_CATALOG_LOAD_FAILED = false;
+      } catch (error) {
+        window.__SKILLEX_CATALOG_LOAD_FAILED = true;
+        reportBackendError(error, "load course content");
+        }
+      if (!isCurrentPage()) return;
+      if (pageAtStart === "index.html") renderHomePage(false);
+      if (pageAtStart === "browse.html") window.SkillexRefreshBrowse?.();
+      if (pageAtStart === "skill.html") renderSkillDetailPage();
+      if (pageAtStart === "dashboard.html") renderDashboard();
+      if (pageAtStart === "saved-skills.html") renderSavedSkillsPage();
+      })();
+      return Promise.allSettled([sessionTask, courseTask]);
     });
     return true;
   }
@@ -4883,8 +5310,6 @@ async function initializeApp() {
 
   if (!ensureProtectedAccess()) return;
 
-  const coursePages = new Set(["browse.html", "skill.html", "dashboard.html", "saved-skills.html"]);
-  const userDataPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "settings.html", "swap.html", "communities.html"]);
   const pendingLoads = [];
   if (coursePages.has(page)) pendingLoads.push(hydrateCourseCatalog());
   if (userDataPages.has(page) && getCurrentUser()?.id) pendingLoads.push(hydrateUserData(getCurrentUser().id));

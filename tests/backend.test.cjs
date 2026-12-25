@@ -116,6 +116,16 @@ function createQueryClient(responses = {}) {
           this.values = values;
           return this;
         },
+        single() {
+          calls.push({
+            table,
+            operation: this.operation,
+            filters: this.filters,
+            values: this.values
+          });
+          const response = responses[table]?.[this.operation] || { data: [], error: null };
+          return Promise.resolve(response);
+        },
         then(resolve, reject) {
           calls.push({
             table,
@@ -139,6 +149,7 @@ test("public onboarding requests access instead of creating an account", () => {
   const root = path.join(__dirname, "..");
   const requestPage = fs.readFileSync(path.join(root, "signup.html"), "utf8");
   const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
+  assert.match(app, /link\.hidden = !isLoggedIn && !isPrimaryLink && !isMenuLink/);
   const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
   const accessRequests = fs.readFileSync(path.join(root, "netlify", "functions", "access-requests.js"), "utf8");
   const contactPage = fs.readFileSync(path.join(root, "contact.html"), "utf8");
@@ -169,8 +180,8 @@ test("public onboarding requests access instead of creating an account", () => {
   assert.match(app, /link\.textContent = request\.status === "pending" \? "Verifying" : statusLabel/);
   assert.match(app, /link\.setAttribute\("aria-label", `Access request status: \$\{statusLabel\}`\)/);
   assert.match(navigation, /"skill\.html": "browse\.html"/);
-  assert.match(navigation, /"privacy\.html": "signup\.html"/);
-  assert.match(navigation, /"terms\.html": "signup\.html"/);
+  assert.match(navigation, /"privacy\.html": "index\.html"/);
+  assert.match(navigation, /"terms\.html": "index\.html"/);
   assert.match(navigation, /window\.scrollTo\(0, 0\)/);
   assert.match(app, /function handleAccessRequestSubmit\(event\)/);
   assert.match(accessRequests, /requestId/);
@@ -228,6 +239,13 @@ test("access request endpoint validates consent and stores only a hashed status 
     assert.equal(invalid.statusCode, 400);
     assert.equal(databaseCalls.length, 0);
 
+    const oversized = await handler({
+      httpMethod: "POST",
+      body: "x".repeat(8193)
+    });
+    assert.equal(oversized.statusCode, 413);
+    assert.equal(databaseCalls.length, 0);
+
     const accepted = await handler({
       httpMethod: "POST",
       body: JSON.stringify({
@@ -279,6 +297,40 @@ test("access request endpoint validates consent and stores only a hashed status 
   }
 });
 
+test("static internal links resolve to existing pages and in-page targets", () => {
+  const root = path.join(__dirname, "..");
+  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html"));
+
+  for (const page of pages) {
+    const html = fs.readFileSync(path.join(root, page), "utf8");
+    const pageIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id));
+    const anchors = [...html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)];
+
+    for (const [, href] of anchors) {
+      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) continue;
+      const [pathAndQuery, fragment] = href.split("#", 2);
+      const relativePath = pathAndQuery.split("?")[0];
+      const targetPage = relativePath
+        ? path.posix.normalize(path.posix.join(path.posix.dirname(page), relativePath))
+        : page;
+      const targetHtml = path.join(root, targetPage);
+
+      if (targetPage.endsWith(".html")) {
+        assert.ok(fs.existsSync(targetHtml), `${page} links to missing page ${href}`);
+      }
+
+      if (!fragment || fragment === "new-request" || fragment.startsWith("request=")) continue;
+      const targetHtmlSource = targetPage.endsWith(".html")
+        ? fs.readFileSync(targetHtml, "utf8")
+        : html;
+      const targetIds = targetPage === page
+        ? pageIds
+        : new Set([...targetHtmlSource.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id));
+      assert.ok(targetIds.has(fragment), `${page} links to missing target ${href}`);
+    }
+  }
+});
+
 test("match ranking includes any shared selected skill and prioritizes reciprocal exchanges", () => {
   const backend = createBackend({ auth: {} });
   const entries = [
@@ -296,6 +348,118 @@ test("match ranking includes any shared selected skill and prioritizes reciproca
     { id: "one-way", score: 2, matchedSkills: ["python"] },
     { id: "shared-only", score: 1, matchedSkills: ["python"] }
   ]);
+});
+
+test("match ranking compares custom skills without losing their display names", () => {
+  const backend = createBackend({ auth: {} });
+  const entries = [
+    { user_id: "reciprocal", name: "Riley", bio: "", skill_id: null, custom_skill: "React Native", intent: "teach" },
+    { user_id: "reciprocal", name: "Riley", bio: "", skill_id: null, custom_skill: "Design systems", intent: "learn" },
+    { user_id: "one-way", name: "Alex", bio: "", skill_id: null, custom_skill: "react native", intent: "teach" },
+    { user_id: "unrelated", name: "Sam", bio: "", skill_id: null, custom_skill: "Photography", intent: "teach" }
+  ];
+
+  const matches = JSON.parse(JSON.stringify(backend.rankMatches(entries,
+    { skillId: "", customSkill: "React Native" },
+    { skillId: "", customSkill: "Design systems" })));
+
+  assert.deepEqual(matches.map(({ id, score, matchedSkills }) => ({ id, score, matchedSkills })), [
+    { id: "reciprocal", score: 3, matchedSkills: ["React Native", "Design systems"] },
+    { id: "one-way", score: 2, matchedSkills: ["react native"] }
+  ]);
+});
+
+test("custom and catalogue profile skills persist through the existing skill records", async () => {
+  const calls = [];
+  const responsesByIntent = {
+    learn: [
+      { id: "python-row", skill_id: "python", custom_skill: null },
+      { id: "old-custom-row", skill_id: null, custom_skill: "Old skill" }
+    ],
+    teach: []
+  };
+  const client = {
+    auth: {},
+    from(table) {
+      let operation = "select";
+      let intent = "";
+      let values;
+      const filters = [];
+      const query = {
+        select(columns) {
+          calls.push({ table, operation, columns });
+          return this;
+        },
+        eq(column, value) {
+          filters.push(["eq", column, value]);
+          if (column === "intent") intent = value;
+          return this;
+        },
+        in(column, entries) {
+          filters.push(["in", column, entries]);
+          return this;
+        },
+        delete() {
+          operation = "delete";
+          return this;
+        },
+        insert(entries) {
+          operation = "insert";
+          values = entries;
+          return this;
+        },
+        then(resolve, reject) {
+          calls.push({ table, operation, filters, values });
+          const data = operation === "select" ? responsesByIntent[intent] : [];
+          return Promise.resolve({ data, error: null }).then(resolve, reject);
+        }
+      };
+      return query;
+    }
+  };
+  const backend = createBackend(client);
+
+  await backend.saveProfileSkills("member-1", "Python, React Native", "Photography", [
+    { id: "python", title: "Python" }
+  ]);
+
+  assert.ok(calls.some((call) => call.table === "profile_skills" && call.operation === "delete"
+    && call.filters.some(([, column, ids]) => column === "id" && ids.includes("old-custom-row"))));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find((call) => call.operation === "insert").values)), [{
+    skill_id: null,
+    custom_skill: "React Native",
+    intent: "learn",
+    user_id: "member-1"
+  }]);
+});
+
+test("custom skills in swap requests use the custom-skill request fields", async () => {
+  const { client, calls } = createQueryClient({
+    swap_requests: { insert: { data: { id: "request-1" }, error: null } }
+  });
+  const backend = createBackend(client);
+
+  await backend.createSwapRequest({
+    requesterId: "member-1",
+    receiverId: "peer-1",
+    learnSkillId: null,
+    teachSkillId: "python",
+    learnCustomSkill: "React Native",
+    teachCustomSkill: "",
+    message: "Let's practise."
+  });
+
+  const insert = calls.find((call) => call.table === "swap_requests" && call.operation === "insert");
+  assert.deepEqual(JSON.parse(JSON.stringify(insert.values)), {
+    requester_id: "member-1",
+    receiver_id: "peer-1",
+    learn_skill_id: null,
+    teach_skill_id: "python",
+    learn_custom_skill: "React Native",
+    teach_custom_skill: null,
+    message: "Let's practise.",
+    status: "requested"
+  });
 });
 
 test("exchange request notifications load only the signed-in member's requests and peer names", async () => {
@@ -438,7 +602,7 @@ test("curated SQL migration preserves authored course lessons", async () => {
 
 test("site pages consistently load the backend and use the Skillex origin", () => {
   const root = path.join(__dirname, "..");
-  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "admin.html");
+  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "hydev.html");
   assert.ok(pages.length > 0);
 
   for (const page of pages) {
@@ -464,18 +628,24 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(contact, /name="contact"/);
   assert.doesNotMatch(contact, /privacy\.html|data-netlify/);
   assert.doesNotMatch(contact, /aliyujaxuli@gmail\.com|hydeveco@gmail\.com|mailto:/);
-  const adminPage = fs.readFileSync(path.join(root, "admin.html"), "utf8");
+  const adminPage = fs.readFileSync(path.join(root, "hydev.html"), "utf8");
   assert.match(adminPage, /name="robots" content="noindex, nofollow"/);
   assert.doesNotMatch(adminPage, /js\/navigation\.js|js\/script\.js/);
-  assert.doesNotMatch(pages.map((file) => fs.readFileSync(path.join(root, file), "utf8")).join("\n"), /admin\.html/);
+  assert.doesNotMatch(pages.map((file) => fs.readFileSync(path.join(root, file), "utf8")).join("\n"), /hydev\.html/);
+  assert.equal(fs.existsSync(path.join(root, "admin.html")), false);
+  assert.match(fs.readFileSync(path.join(root, "_redirects"), "utf8"), /^\/hydev\s+\/hydev\.html\s+200$/m);
+  const docs = ["README.md", "APP_README.md"]
+    .map((file) => fs.readFileSync(path.join(root, file), "utf8"))
+    .join("\n");
+  assert.doesNotMatch(docs, /\/(?:admin|hydev)(?:\.html)?(?:\s|$)|hydev\.html/i);
 
   const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
   assert.match(app, /function showToast\(/);
   assert.match(app, /savePendingToast\("Welcome back\. You are now signed in\."/);
-  assert.match(app, /backend\.rankMatches\(entries, learnSkillId, teachSkillId\)/);
+  assert.match(app, /backend\.rankMatches\(entries, learnSkill, teachSkill\)/);
   assert.match(app, /No users yet\. Start your own group/);
   assert.match(app, /Your post was shared with the community/);
-  assert.match(app, /link\.style\.display = isLoggedIn \|\| currentPage === "login\.html" \? "none" : ""/);
+  assert.match(app, /link\.style\.display = isLoggedIn \? "none" : ""/);
   assert.match(app, /function setThemePreference\(preference\)/);
   assert.match(app, /function exportUserData\(\)/);
   assert.match(app, /function validateUserBackup\(backup, user\)/);
@@ -497,15 +667,27 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(backend, /window\.__SKILLEX_PROFILE_CACHE/);
 
   const settings = fs.readFileSync(path.join(root, "settings.html"), "utf8");
+  const settingsNavigation = settings.match(/<nav class="settings-nav"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(settingsNavigation);
+  assert.match(settingsNavigation, /settings-nav__group-title/);
+  assert.doesNotMatch(settingsNavigation, /<a\b/);
   assert.match(settings, /id="export-data"/);
   assert.match(settings, /id="import-data"/);
   assert.match(settings, /id="password-change-form"/);
+  assert.match(settings, /id="security-settings"/);
+  assert.match(settings, /id="logout-btn"/);
   assert.match(settings, /id="settings-reset-password"/);
-  assert.match(settings, /id="theme-preference"[^>]*type="range"[^>]*min="0"[^>]*max="2"[^>]*step="1"/);
+  assert.match(settings, /id="theme-system" name="theme" type="radio" value="system" checked/);
+  assert.match(settings, /id="theme-light" name="theme" type="radio" value="light"/);
+  assert.match(settings, /id="theme-dark" name="theme" type="radio" value="dark"/);
+  assert.doesNotMatch(settings, /id="theme-preference"[^>]*type="range"/);
+  assert.match(settings, /<nav class="settings-nav-mobile" aria-label="Settings sections">/);
   assert.match(settings, /id="theme-current-value"/);
   assert.match(settings, /id="swap-notifications"/);
   assert.match(settings, /id="reduce-motion"/);
   assert.match(settings, /id="install-app"/);
+  assert.match(settings, /id="app-install-dialog"/);
+  assert.match(settings, /id="close-app-install-dialog"/);
   assert.match(settings, /id="app-install-status" role="status"/);
   assert.match(settings, /id="check-app-update"/);
   assert.match(settings, /id="app-update-status" role="status"/);
@@ -519,6 +701,13 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(lifecycle, /beforeinstallprompt/);
   assert.match(lifecycle, /No updates available/);
   assert.match(lifecycle, /registration\.update\(\)/);
+  assert.match(lifecycle, /skillex-update-dismissed-version/);
+  assert.match(lifecycle, /button\.textContent = "Install Skillex"/);
+  assert.match(lifecycle, /One-tap install is unavailable in this browser/);
+  assert.match(settings, /<script src="js\/settings-navigation\.js"><\/script>/);
+  const quickNavigationSource = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  assert.match(quickNavigationSource, /class="quick-nav__more"[^>]*aria-expanded="false"/);
+  assert.match(quickNavigationSource, /data-mobile-primary href="index\.html"/);
   const serviceWorker = fs.readFileSync(path.join(root, "service-worker.js"), "utf8");
   assert.match(serviceWorker, /SKIP_WAITING/);
   assert.match(serviceWorker, /js\/app-version\.js/);
@@ -528,9 +717,10 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(app, /async function handleDeleteAccountSubmit\(event\)/);
   assert.match(app, /backend\.deleteAccount\(password, user\.id\)/);
   const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
-  assert.match(home, /data-auth="request-access"[^>]*>Request access<\/a>/);
+  assert.match(home, /id="home-exchange-board"/);
   assert.match(home, /class="section cta-section" data-auth="guest-home-cta"/);
   assert.match(app, /document\.querySelectorAll\('\[data-auth="guest-home-cta"\]'\)\.forEach\(\(section\) => \{\s*section\.hidden = isLoggedIn;/);
+  assert.match(app, /link\.textContent = "Request invitation"/);
   const authStyles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
   assert.match(authStyles, /\[data-auth="request-access"\]\[hidden\]/);
   assert.match(authStyles, /\[data-auth="guest-home-cta"\]\[hidden\]/);
@@ -547,7 +737,11 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(terms, /href="privacy\.html"/);
 
   const login = fs.readFileSync(path.join(root, "login.html"), "utf8");
+  assert.match(login, /id="login-required-notice" role="status" aria-live="polite" hidden/);
   assert.match(login, /href="forgot-password\.html"/);
+  assert.match(login, /class="auth-card auth-invitation-card"/);
+  assert.match(login, /Skillex is invitation-only/);
+  assert.match(login, /Already applied\? Check request status/);
   for (const [page, form] of [
     ["forgot-password.html", "forgot-password-form"],
     ["reset-password.html", "reset-password-form"],
@@ -557,6 +751,9 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   }
 
   assert.match(app, /function handleForgotPasswordSubmit\(event\)/);
+  assert.match(app, /requireMemberSignIn\(page\.replace\("\.html", ""\), getCurrentRoutePath\(\), "replace"\)/);
+  assert.match(app, /navigateTo\(getPostLoginDestination\(\)\)/);
+  assert.match(app, /function showLoginRequirementNotice\(\)/);
   assert.match(app, /function handleResetPasswordSubmit\(event\)/);
   assert.match(app, /function handleInvitationCompleteSubmit\(event\)/);
   assert.match(app, /function handleSettingsPasswordSubmit\(event\)/);
@@ -575,24 +772,83 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(navigation, /parentPages\[currentPage\] \|\| \(appPages\.has\(currentPage\) \? currentPage : "index\.html"\)/);
   assert.match(navigation, /resolveRoute\(new URL\(anchor\.href, window\.location\.href\)\)/);
   assert.match(navigation, /const quickNavigation = document\.querySelector\("\.quick-nav"\)/);
+  assert.match(navigation, /if \(navbar && quickNav\.parentElement !== navbar\) navbar\.append\(quickNav\)/);
+  assert.match(navigation, /document\.body\.insertBefore\(quickNavigation, siteHeader\.nextSibling\)/);
   assert.match(navigation, /href="settings\.html" data-auth="settings" hidden/);
+  assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-learning"/);
+  assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-connect"/);
+  assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-info"/);
+  assert.match(navigation, /visibleNavigationPages/);
+  assert.match(navigation, /menuTools\.append\(themeToggle\)/);
+  assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-account"[\s\S]*?href="signup\.html" data-auth="request-access"/);
+  assert.doesNotMatch(navigation, /template-topline/);
+  assert.doesNotMatch(navigation, /header-settings/);
+  assert.doesNotMatch(app, /navActions\.prepend\(requestLink\)/);
+  assert.doesNotMatch(app, /const dashboardLink = document\.createElement\("a"\)/);
+  assert.match(app, /profileLink\.href = "profile\.html"/);
+  assert.match(app, /link\.style\.display = isLoggedIn \? "none" : ""/);
+  assert.match(app, /link\.style\.display = isLoggedIn \? "" : "none"/);
+  assert.match(app, /isQuickNavLink \? desktopLabel \|\| "My learning" : "Dashboard"/);
   assert.match(app, /const isQuickNavLink = Boolean\(link\.closest\("\.quick-nav__links"\)\)/);
   assert.match(app, /if \(isQuickNavLink\) link\.hidden = !isLoggedIn/);
   const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
-  assert.match(styles, /\.quick-nav__links\s*\{\s*display:\s*flex;\s*justify-content:\s*flex-start;\s*align-items:\s*center;\s*width:\s*max-content;/);
+  assert.match(styles, /@media \(min-width: 1024px\) \{\s*\.site-header \.navbar\s*\{\s*display:\s*grid/);
+  assert.match(styles, /@media \(min-width: 900px\) and \(max-width: 1023px\) \{\s*\.site-header \.navbar\s*\{\s*display:\s*grid/);
+  assert.match(styles, /@media \(min-width: 768px\) and \(max-width: 899\.99px\) \{\s*\.template-topline[\s\S]*?\.site-header \.navbar\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*auto minmax\(0, 1fr\) auto;/);
+  assert.match(styles, /@media \(max-width: 767px\) \{\s*\.site-header \.navbar\s*\{\s*display:\s*grid/);
+  assert.match(styles, /\.site-header \.quick-nav\s*\{\s*position:\s*static;/);
+  assert.match(navigation, /matchMedia\("\(min-width: 768px\)"\)/);
+  assert.match(styles, /body\.page-entering > \.quick-nav\s*\{\s*animation-name:\s*quick-nav-enter;/);
+  assert.match(styles, /\.quick-nav__links\s*\{\s*position:\s*static;\s*display:\s*flex;\s*width:\s*max-content;[^}]*border-radius:\s*999px;/);
+  assert.match(styles, /\.quick-nav__menu\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(styles, /\.quick-nav\.is-expanded \.quick-nav__menu\s*\{\s*display:\s*grid;\s*\}/);
+  assert.match(styles, /\.quick-nav__link\.active\s*\{[^}]*animation:\s*nav-selected-breathe/);
+  assert.match(styles, /@keyframes nav-selected-breathe/);
+  assert.match(styles, /\.site-header \.quick-nav,\s*\.site-header \.quick-nav > \.container,\s*\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\s*\{\s*border:\s*0;\s*border-radius:\s*0;\s*background:\s*transparent;/);
+  assert.match(styles, /\.quick-nav__more\s*\{\s*position:\s*static;\s*display:\s*inline-grid;/);
+  assert.match(styles, /\.site-header \.quick-nav\.is-expanded \.quick-nav__menu:not\(\[hidden\]\)\s*\{\s*display:\s*grid !important;\s*\}/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\s*\{\s*min-width:\s*44px;\s*min-height:\s*44px;\s*\}/);
+  assert.match(styles, /\.quick-nav > \.container\s*\{[^}]*background:\s*transparent;/);
   assert.match(styles, /html\.dark \.quick-nav\s*,\s*body\.dark \.quick-nav\s*\{\s*border: 0;\s*background: transparent;\s*box-shadow: none;/);
   assert.match(styles, /html\.dark \.quick-nav__links/);
   assert.match(navigation, /linksViewport\.scrollLeft = Math\.max\(/);
+  assert.match(navigation, /setProperty\("--active-x", `\$\{activeLink\.offsetLeft\}px`\)/);
   assert.match(app, /link\.getAttribute\("aria-current"\) === "page"/);
+  assert.ok(styles.includes(".site-header .quick-nav__links:not(.quick-nav__menu) .quick-nav__link.active:hover"));
+  assert.ok(styles.includes('quick-nav__more.has-current-page:not([aria-expanded="true"])'));
+  assert.ok(styles.includes("animation: nav-selected-breathe 2.6s ease-in-out infinite;"));
+  assert.ok(styles.includes("color-mix(in srgb, var(--surface-2) 92%, transparent);"));
+  assert.ok(styles.includes("@media (prefers-reduced-motion: reduce)"));
+  assert.ok(styles.includes("html.reduce-motion .site-header .quick-nav__links:not(.quick-nav__menu) .quick-nav__link.active"));
+  assert.match(styles, /\.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{\s*display:\s*block;/);
+  assert.match(styles, /left:\s*var\(--active-x, 0px\);/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{\s*display:\s*block !important;\s*left:\s*var\(--active-x, 0px\);/);
+  assert.match(styles, /background:\s*var\(--glass-glint\),\s*color-mix\(in srgb, var\(--nav-active-bg\) 42%, transparent\);/);
+  assert.match(styles, /\.quick-nav__links:not\(\.quick-nav__menu\)::before\s*\{[^}]*border-radius:\s*14px;/);
+  assert.match(styles, /left 700ms cubic-bezier\(\.16, 1, \.3, 1\)/);
+  assert.match(styles, /@keyframes brand-mark-trace\s*\{\s*0%, 100% \{\s*stroke-dashoffset: 1/);
+  assert.match(styles, /width:\s*clamp\(16px, 4\.8vw, 20px\);/);
+  assert.match(styles, /@keyframes brand-mark-trace-reduced\s*\{[^}]*stroke-dashoffset:\s*1/);
+  assert.match(styles, /animation:\s*brand-mark-trace-reduced 4\.8s ease-in-out infinite !important;/);
+  assert.match(styles, /:root\[data-theme="dark"\] \.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\.active:hover[\s\S]*?background:\s*transparent !important;/);
+  const homePage = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  assert.match(homePage, /id="home-skill-search"[^>]*placeholder="Search skills"/);
+  assert.match(styles, /@media \(min-width: 768px\) and \(max-width: 899\.99px\)\s*\{\s*\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\s*\{\s*width:\s*44px;\s*min-width:\s*44px;\s*min-height:\s*44px;/);
+  assert.match(styles, /@media \(max-width: 767\.99px\)\s*\{\s*\.page-back-link,[\s\S]*?\.hero-preview__action\s*\{\s*min-height:\s*44px;/);
+  assert.match(styles, /\.site-header \.logo__wordmark\s*\{\s*position:\s*absolute;\s*width:\s*1px;\s*height:\s*1px;[^}]*clip:\s*rect/);
   assert.match(styles, /html\.dark \.policy-card,\s*body\.dark \.policy-card\s*\{\s*border-color: var\(--border\);\s*background: var\(--surface\);\s*color: var\(--text\);/);
 
   const themeInit = fs.readFileSync(path.join(root, "js", "theme-init.js"), "utf8");
   assert.match(themeInit, /document\.documentElement\.classList\.toggle\("dark", useDarkTheme\)/);
+  const browse = fs.readFileSync(path.join(root, "browse.html"), "utf8");
+  assert.match(browse, /class="skill-search-field"/);
+  assert.match(browse, /class="skill-search" aria-label="Search skills" placeholder="Search skills, topics, or categories/);
+  assert.match(browse, /reason=member-access&amp;feature=peer-matches&amp;returnTo=browse\.html/);
 });
 
 test("public page footers contain only branding and link the HYDEV logo to its owner", () => {
   const root = path.join(__dirname, "..");
-  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "admin.html");
+  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "hydev.html");
 
   for (const page of pages) {
     const html = fs.readFileSync(path.join(root, page), "utf8");
@@ -600,8 +856,19 @@ test("public page footers contain only branding and link the HYDEV logo to its o
     assert.ok(footer, `${page} should have a site footer`);
     assert.match(footer, /<p class="footer-copyright">&copy; 2026 Skillex\. All rights reserved\.<\/p>/, page);
     assert.match(footer, /<a class="footer-hydev" href="https:\/\/aliyujazuli\.netlify\.app\/" aria-label="Visit Aliyu Muhammad Jazuli's website">[\s\S]*?<img src="assets\/hydev-logo-tile\.png" alt="" width="116" height="90"/, page);
-    assert.match(footer, /footer-copyright[\s\S]*?footer-hydev[\s\S]*?footer-attribution/, page);
+    assert.match(footer, /footer-attribution[\s\S]*?footer-hydev[\s\S]*?footer-copyright/, page);
     assert.equal([...footer.matchAll(/<a\b/g)].length, 1, `${page} footer should only link the logo`);
+  }
+});
+
+test("public header logos are static and not home links", () => {
+  const root = path.join(__dirname, "..");
+  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "hydev.html");
+
+  for (const page of pages) {
+    const html = fs.readFileSync(path.join(root, page), "utf8");
+    assert.match(html, /<span class="logo">Skillex<\/span>/, page);
+    assert.doesNotMatch(html, /<a\b[^>]*class="logo"/, page);
   }
 });
 
@@ -609,31 +876,71 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   const root = path.join(__dirname, "..");
   const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
   const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
 
   assert.match(navigation, /const pageSkeleton = window\.SkillexPageSkeleton/);
+  assert.match(navigation, /let renderedRoute = isDirectPage/);
+  assert.match(navigation, /if \(target\.href === renderedRoute\) return;/);
   assert.match(navigation, /async function replaceHead\(nextDocument\)/);
   assert.match(navigation, /const existingStylesheets = new Map/);
   assert.match(navigation, /document\.body\.replaceChildren\(\.\.\.bodyNodes, pageSkeleton\.element\)/);
   assert.match(navigation, /resolve\(window\.SkillexAppReady\)/);
-  assert.match(navigation, /if \(initialized && sequence === navigationSequence\) \{\s*pageSkeleton\?\.hide\(\);\s*window\.scrollTo\(0, 0\);/);
+  assert.match(navigation, /function getPageMain\(\) \{\s*return \[\.\.\.document\.querySelectorAll\("main"\)\]\s*\.find\(\(main\) => !main\.closest\("\.page-skeleton"\)\) \|\| null;\s*\}/);
+  assert.doesNotMatch(navigation, /data-history-back|history\.back\(\)/);
+  assert.match(navigation, /"privacy\.html": \["index\.html", "Home"\]/);
+  assert.match(navigation, /"terms\.html": \["index\.html", "Home"\]/);
+  assert.match(navigation, /"signup\.html": "index\.html"/);
+  assert.match(navigation, /href="communities\.html"><svg[\s\S]*?<span>Community<\/span>/);
+  assert.match(navigation, /href="swap\.html" aria-label="Exchange"/);
+  assert.match(navigation, /window\.getComputedStyle\(link\)\.display !== "none"/);
+  assert.match(navigation, /moreButton\.classList\.toggle\("has-current-page", Boolean\(currentPageInMenu\)\)/);
+  assert.match(navigation, /const eventPath = event\.composedPath\(\)/);
+  assert.match(navigation, /eventPath\.includes\(quickNav\)/);
+  assert.match(navigation, /firstMoreLink\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(navigation, /if \(backdrop\) backdrop\.hidden = !expanded;/);
+  assert.match(styles, /\.site-header \.quick-nav__menu \.quick-nav__link span\s*\{[^}]*display: inline/);
+  assert.match(styles, /position: fixed;\s*top: calc\(env\(safe-area-inset-top\) \+ 64px\);\s*right: 6px;/);
+  assert.match(styles, /\.site-header \.nav-actions \.theme-toggle\s*\{\s*width: 44px;\s*min-width: 44px;\s*height: 44px;/);
+  assert.match(styles, /\.site-header \.nav-actions \.theme-toggle\s*\{\s*display:\s*none !important;\s*\}/);
+  assert.match(styles, /\.quick-nav__menu-items\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(styles, /\.site-header \.nav-actions \.btn,\s*\.site-header \.nav-actions \.btn-sm\s*\{\s*min-height: 44px;\s*min-width: 44px;/);
+  assert.match(styles, /\.site-header \.logo\s*\{\s*width: 44px;\s*min-width: 44px;\s*height: 44px;\s*justify-content: center;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{\s*display:\s*block !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__more::before\s*\{\s*display:\s*none !important;\s*content:\s*none !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\[href="dashboard\.html"\] svg\s*\{\s*display:\s*block;\s*width:\s*21px;/);
+  assert.match(styles, /\.quick-nav__backdrop\s*\{\s*position:\s*fixed;\s*z-index:\s*999;\s*inset:\s*0;/);
+  assert.match(styles, /html\.quick-nav-menu-open,\s*body\.quick-nav-menu-open\s*\{\s*overflow:\s*hidden !important;/);
+  assert.match(styles, /@keyframes nav-icon-counter-breathe/);
+  assert.match(styles, /backdrop-filter:\s*blur\(36px\) saturate\(155%\)/);
+  assert.match(navigation, /document\.documentElement\.classList\.toggle\("quick-nav-menu-open", expanded\)/);
+  assert.match(app, /link\.style\.display = isLoggedIn \|\| isDesktopPrimaryLink \? "" : "none";/);
+  assert.match(navigation, /setNavigationLoading\(false, target\);\s*getPageMain\(\)\?\.setAttribute\("aria-busy", "true"\);/);
+  assert.match(navigation, /if \(sequence === navigationSequence\) \{\s*const quickNav = document\.querySelector\("\.quick-nav"\);\s*if \(quickNav\) positionCurrentActiveIndicator\(quickNav\);\s*getPageMain\(\)\?\.removeAttribute\("aria-busy"\);\s*setNavigationLoading\(false, target\);/);
+  assert.match(navigation, /if \(initialized\) window\.scrollTo\(0, 0\);/);
   assert.match(navigation, /pageSkeleton\?\.hide\(\)/);
   assert.match(styles, /\.page-skeleton\[data-visible="false"\]/);
   assert.match(styles, /page-skeleton-shimmer/);
   assert.match(styles, /\.page-skeleton__metrics,\s*\.page-skeleton__saved/);
   assert.match(styles, /\.page-skeleton__course-lessons/);
+  assert.match(styles, /\.auth-shell--login > \.page-back-link\s*\{\s*grid-column: 1 \/ -1;\s*justify-self: start;\s*\}/);
+  assert.match(styles, /body:has\(\.quick-nav\) \.page-shell\s*\{\s*padding-top: 24px;\s*\}/);
+  assert.match(styles, /body:has\(\.quick-nav\) \.page-shell\s*\{\s*padding-top: 16px;\s*\}/);
+  assert.match(styles, /body:has\(main\.settings-page\) > \.settings-page\s*\{\s*padding-top: 16px;\s*\}/);
+  assert.match(styles, /\.theme-option input:checked \+ \.theme-option__card \.theme-option__copy strong,[\s\S]*?\.theme-option__copy small \{\s*color: var\(--theme-selected-ink\);/);
   assert.match(styles, /@media \(prefers-reduced-motion: reduce\)/);
 
   const skeleton = fs.readFileSync(path.join(root, "js", "page-skeleton.js"), "utf8");
+  assert.match(skeleton, /skeleton\.dataset\.visible = "false"/);
+  assert.doesNotMatch(skeleton, /show\(getCurrentPage\(\)\)/);
   assert.match(skeleton, /const pageContent = \(page\) =>/);
   assert.match(skeleton, /page-skeleton__hero/);
   assert.match(skeleton, /page-skeleton__form/);
   assert.match(skeleton, /page-skeleton__settings/);
   assert.match(skeleton, /page-skeleton__course/);
   assert.match(skeleton, /window\.SkillexPageSkeleton = \{ element: skeleton, show, hide \}/);
-  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
   assert.match(app, /window\.SkillexAppReady = initializeApp\(\)/);
   assert.match(app, /window\.SkillexPageSkeleton\?\.hide\(\)/);
-  for (const page of fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "admin.html")) {
+  for (const page of fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "hydev.html")) {
     const html = fs.readFileSync(path.join(root, page), "utf8");
     assert.match(html, /<script src="js\/page-skeleton\.js"><\/script>/, page);
     assert.match(html, /<script src="js\/app-version\.js"><\/script>/, page);
@@ -648,7 +955,7 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
       assert.match(html, /assets\/skillex-icon-512\.png/, page);
       assert.match(html, /name="twitter:card" content="summary"/, page);
     }
-    const adminPage = fs.readFileSync(path.join(root, "admin.html"), "utf8");
+    const adminPage = fs.readFileSync(path.join(root, "hydev.html"), "utf8");
     assert.match(adminPage, /name="robots" content="noindex, nofollow"/);
     assert.doesNotMatch(adminPage, /js\/navigation\.js|js\/script\.js/);
     assert.doesNotMatch(html, /assets\/skillex-social\.png/, page);
@@ -656,6 +963,6 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
 
   for (const page of ["privacy.html", "terms.html"]) {
     const html = fs.readFileSync(path.join(root, page), "utf8");
-    assert.match(html, /href="signup\.html#new-request">← Back to request invitation/);
+    assert.doesNotMatch(html, /class="policy-back"|signup\.html#new-request/);
   }
 });

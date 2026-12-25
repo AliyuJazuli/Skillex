@@ -68,9 +68,13 @@ function makeMessage({ name, email, message, senderEmail, recipientEmail }) {
 
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") return response(405, { error: "Use POST to send a contact message." });
+  const rawBody = event.body || "";
+  if (Buffer.byteLength(rawBody, "utf8") > 8192) {
+    return response(413, { error: "This contact message is too large." });
+  }
   let body;
   try {
-    body = JSON.parse(event.body || "");
+    body = JSON.parse(rawBody);
   } catch {
     return response(400, { error: "Enter valid contact details and try again." });
   }
