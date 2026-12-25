@@ -20,12 +20,62 @@ test("robots and sitemap expose public routes without listing noindex pages", ()
     const pageName = url.pathname === "/" ? "index.html" : path.basename(url.pathname);
     const html = fs.readFileSync(path.join(root, pageName), "utf8");
     assert.doesNotMatch(html, /<meta name="robots" content="noindex/i, pageName);
+    assert.match(html, new RegExp(`<meta property="og:image" content="${origin.replaceAll(".", "\\.")}/assets/skillex-social\\.png"`), pageName);
+    assert.match(html, /<meta property="og:image:width" content="1200"/, pageName);
+    assert.match(html, /<meta property="og:image:height" content="630"/, pageName);
+    assert.match(html, /<meta property="og:image:alt" content="Skillex[^"]+"/, pageName);
+    assert.match(html, /<meta name="twitter:card" content="summary_large_image"/, pageName);
+    assert.match(html, /<meta name="twitter:image" content="https:\/\/skillex-hydev\.netlify\.app\/assets\/skillex-social\.png"/, pageName);
+    assert.match(html, /<meta name="twitter:image:alt" content="Skillex[^"]+"/, pageName);
+    const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1];
+    const openGraphDescription = html.match(/<meta property="og:description" content="([^"]+)"/)?.[1];
+    assert.equal(openGraphDescription, description, `${pageName} should share its search description`);
   }
 
   for (const pageName of ["login.html", "signup.html", "complete-profile.html", "dashboard.html", "messages.html", "settings.html", "hydev.html"]) {
     assert.ok(!urls.some((url) => url.pathname.endsWith(`/${pageName}`)), `${pageName} must not appear in the sitemap`);
     assert.match(fs.readFileSync(path.join(root, pageName), "utf8"), /<meta name="robots" content="noindex, nofollow"/, pageName);
   }
+});
+
+test("Netlify edge metadata gives every course a crawler-visible share preview", async () => {
+  const source = fs.readFileSync(path.join(root, "netlify", "edge-functions", "course-share-metadata.js"), "utf8");
+  const context = {
+    URL,
+    Response,
+    Headers
+  };
+  const executableSource = source
+    .replace("export default async function", "async function")
+    .replace(/export const config = \{ path: "\/skill\.html" \};/, "");
+  vm.runInNewContext(`${executableSource}\nglobalThis.handler = courseShareMetadata;`, context);
+  const html = fs.readFileSync(path.join(root, "skill.html"), "utf8");
+  const courseUrls = urls.filter((url) => url.pathname.endsWith("/skill.html"));
+
+  for (const courseUrl of courseUrls) {
+    const response = await context.handler(new Request(courseUrl), {
+      async next() {
+        return new Response(html, { headers: { "content-type": "text/html; charset=UTF-8" } });
+      }
+    });
+    const responseHtml = await response.text();
+    const skillId = courseUrl.searchParams.get("skill");
+
+    assert.equal(response.status, 200, skillId);
+    assert.match(responseHtml, new RegExp(`<link rel="canonical" href="${origin.replaceAll(".", "\\.")}/skill\\.html\\?skill=${skillId}"`), skillId);
+    assert.match(responseHtml, /<title>Skillex \| Learn .+<\/title>/, skillId);
+    assert.match(responseHtml, new RegExp(`<meta property="og:url" content="${origin.replaceAll(".", "\\.")}/skill\\.html\\?skill=${skillId}"`), skillId);
+    assert.match(responseHtml, /<meta property="og:description" content=".+Follow practical lessons and build a project on Skillex\."/ , skillId);
+    assert.match(responseHtml, /<meta property="og:image" content="https:\/\/skillex-hydev\.netlify\.app\/assets\/skillex-social\.png"/, skillId);
+    assert.match(responseHtml, /<meta name="twitter:card" content="summary_large_image"/, skillId);
+  }
+
+  const unknownResponse = await context.handler(new Request(`${origin}/skill.html?skill=unknown-course`), {
+    async next() {
+      return new Response(html, { headers: { "content-type": "text/html; charset=UTF-8" } });
+    }
+  });
+  assert.equal(await unknownResponse.text(), html);
 });
 
 test("sitemap lists every course using its canonical query URL", () => {
@@ -97,7 +147,7 @@ test("homepage share metadata uses the branded large social preview and current 
   assert.match(home, /name="twitter:card" content="summary_large_image"/);
   assert.match(home, /name="description" content="[^"]*message peers after an exchange is accepted/);
   assert.match(app, /function renderSkillDetailPage\(\) \{\s*const detailContainer = document\.getElementById\("skill-detail"\);\s*if \(!detailContainer\) return;/);
-  assert.ok(readme.includes("`assets/skillex-social.png` (1200 × 630)"));
+  assert.ok(readme.includes("`assets/skillex-social.png`"));
   assert.match(readme, /unsend their own messages within 15 minutes/);
   assert.match(privacy, /report may retain the reported message text/);
 });

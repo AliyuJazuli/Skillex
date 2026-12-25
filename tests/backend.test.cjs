@@ -1465,7 +1465,7 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
       `${page} should load the app version and lifecycle before the main script`
     );
     assert.match(html, /body\[data-page-loading="true"\] > :not\(\.page-skeleton\)/, page);
-    if (page === "index.html") {
+    if (/<meta name="robots" content="index, follow/.test(html)) {
       assert.match(html, /property="og:image" content="https:\/\/skillex-hydev\.netlify\.app\/assets\/skillex-social\.png"/, page);
       assert.match(html, /property="og:image:width" content="1200"/, page);
       assert.match(html, /property="og:image:height" content="630"/, page);
