@@ -84,3 +84,20 @@ test("Google Tag Manager is limited to public content pages and disclosed in pri
   assert.match(privacy, /Google Tag Manager container GTM-WSQ8XHPK/);
   assert.doesNotMatch(fs.readFileSync(path.join(root, "contact.html"), "utf8"), /google-tag-manager\.js/);
 });
+
+test("homepage share metadata uses the branded large social preview and current messaging description", () => {
+  const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+  const privacy = fs.readFileSync(path.join(root, "privacy.html"), "utf8");
+  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
+
+  assert.match(home, /property="og:image" content="https:\/\/skillex-hydev\.netlify\.app\/assets\/skillex-social\.png"/);
+  assert.match(home, /property="og:image:width" content="1200"/);
+  assert.match(home, /property="og:image:height" content="630"/);
+  assert.match(home, /name="twitter:card" content="summary_large_image"/);
+  assert.match(home, /name="description" content="[^"]*message peers after an exchange is accepted/);
+  assert.match(app, /function renderSkillDetailPage\(\) \{\s*const detailContainer = document\.getElementById\("skill-detail"\);\s*if \(!detailContainer\) return;/);
+  assert.ok(readme.includes("`assets/skillex-social.png` (1200 × 630)"));
+  assert.match(readme, /unsend their own messages within 15 minutes/);
+  assert.match(privacy, /report may retain the reported message text/);
+});

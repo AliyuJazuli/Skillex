@@ -12747,6 +12747,69 @@ body.dark .home-page .hero-card--exchange,
   color: var(--primary);
 }
 
+.home-page .hero-card--exchange.has-member-board {
+  min-height: 0;
+  height: auto;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+}
+
+.home-page .hero-card--exchange.has-member-board .hero-preview__action {
+  min-height: 44px;
+  align-self: flex-start;
+  margin-top: 14px;
+  padding: 11px 16px;
+  border: 1px solid #0f4936;
+  border-radius: .85rem;
+  background: #0f4936;
+  color: #fff;
+  font: 700 .9rem/1.2 "DM Sans", "Segoe UI", sans-serif;
+  text-decoration: none;
+}
+
+.home-page .hero-card--exchange.has-member-board .hero-preview__action:hover {
+  background: #0b3b2c;
+  color: #fff;
+}
+
+.home-page .hero-card--exchange.has-member-board .hero-preview__action:focus-visible {
+  outline: 3px solid var(--lime);
+  outline-offset: 3px;
+}
+
+.home-page .hero-card--exchange.has-member-board .hero-preview__exchange-gate--member {
+  position: static;
+  width: 100%;
+  min-height: 0;
+  margin-top: 16px;
+  padding: 8px 14px;
+  gap: 0;
+}
+
+.home-page .hero-card--exchange.has-member-board .home-match-row {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 12px;
+  padding-block: 10px;
+}
+
+.home-page .hero-card--exchange.has-member-board .home-match-row + .home-match-row {
+  border-top: 1px solid var(--border);
+}
+
+.home-page .hero-card--exchange.has-member-board .home-match-row strong,
+.home-page .hero-card--exchange.has-member-board .home-match-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-page .hero-card--exchange.has-member-board .home-match-row span {
+  max-width: min(42vw, 12rem);
+  text-align: right;
+}
+
 .home-page .home-skill-grid .skill-card:not(.skill-card--featured),
 .home-page .home-skill-grid .skill-card:not(.skill-card--featured):hover {
   border: 1px solid var(--border);

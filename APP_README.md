@@ -28,6 +28,7 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 - Supabase Auth manages account sessions and confirmation links.
 - Profiles, goals, saved skills, lesson progress, and exchange requests are stored in Postgres.
 - Exchange conversations and read receipts are stored in `swap_messages`; row-level security limits access to the two request participants. Sending is allowed while the exchange is accepted. Members can hide chats or individual messages for themselves, unsend their own messages within 15 minutes, block new messages and exchange requests, and submit private reports for owner review. No automatic message purging is configured.
+- A report may retain a copy of the reported message body for moderation, including after the original message is unsent. Hiding a conversation or message only changes the current member's view; blocking does not remove existing exchange history.
 - Avatar files are stored in a private bucket, resized to at most 512 pixels, encoded as WebP when supported, and served with expiring signed URLs.
 - Lesson curriculum is loaded from the `skills.course_content` records. The migration set includes both the full skill seed and curated authored lessons.
 - The browser keeps an application cache for responsive startup. Authenticated startup replaces private learning data with the signed-in account's server copy.
@@ -43,7 +44,7 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 
 ## Release checklist
 
-1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql`, `20261115120000_support_custom_swap_skills.sql`, `20261225202800_in_site_messages.sql`, and `20261225220000_message_safety_controls.sql`.
+1. Confirm that all SQL migrations are applied in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql`, `20261115120000_support_custom_swap_skills.sql`, `20261225202800_in_site_messages.sql`, and `20261225220000_message_safety_controls.sql`. The message-safety migration has been applied to the connected Skillex project; check migration status before applying it elsewhere.
 2. Verify the app's public Supabase URL and publishable key match that project.
 3. Set the Supabase Auth Site URL to `https://skillex-hydev.netlify.app` and allow that origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs.
 4. Keep public sign-up disabled and email confirmation enabled. Configure custom SMTP and branded invite/reset templates. Verify an owner-issued invitation, account completion, sign-in, password recovery, password change, and sign-out.

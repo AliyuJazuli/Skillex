@@ -13,7 +13,8 @@ Skillex is a peer-learning platform for discovering skills, following guided les
 - Save skills and lessons to revisit later.
 - Create a profile, set learning and teaching goals, and find peers.
 - Send and manage skill-exchange requests.
-- Message a partner after an exchange is accepted; completed or cancelled threads remain read-only.
+- Message a partner after an exchange is accepted, with read receipts and notifications.
+- Hide conversations or individual messages, unsend a recent message, block new contact, and submit a private report for moderator review.
 - Request access, finish an invited account, and recover or change a password.
 - Use responsive public pages, route-specific loading skeletons, and installable app assets.
 - Navigate between pages with animated transitions; legal pages provide a back link.
@@ -42,7 +43,7 @@ The invitation lifecycle is `pending` → `approved` → `invited` → `complete
 
 ## Search visibility and analytics
 
-`robots.txt` permits crawler access and points to `sitemap.xml`. The sitemap lists the public home, discovery, community, contact, legal, and individual course URLs; login, invitation, account, messaging, settings, and owner pages are excluded and retain page-level `noindex` directives. Keep canonical links on the deployed `https://skillex-hydev.netlify.app` origin when adding or renaming pages. Course detail pages update their canonical, title, and social metadata for the selected course.
+`robots.txt` permits crawler access and points to `sitemap.xml`. The sitemap lists the public home, discovery, community, contact, legal, and individual course URLs; login, invitation, account, messaging, settings, and owner pages are excluded and retain page-level `noindex` directives. Keep canonical links on the deployed `https://skillex-hydev.netlify.app` origin when adding or renaming pages. Course detail pages update their canonical, title, and social metadata for the selected course. The homepage share preview uses `assets/skillex-social.png` (1200 × 630) with Open Graph and large Twitter card metadata; social apps may cache previews, so refresh/rescrape the URL after a metadata deployment.
 
 Google Tag Manager container `GTM-WSQ8XHPK` is bootstrapped on public learning and information pages only. Contact/request forms and account or owner pages are excluded. GTM needs a published tag in the Google Tag Manager workspace before it sends analytics; do not configure tags to capture form values, account details, messages, or learning records. If enabling analytics, review consent and retention settings for the audiences and regions served. After deployment, check `robots.txt` and `sitemap.xml`, then submit the sitemap in Google Search Console. Crawling and indexing decisions remain with search engines.
 
@@ -51,6 +52,8 @@ Google Tag Manager container `GTM-WSQ8XHPK` is bootstrapped on public learning a
 Public visitors can browse course information and submit an access request; the request form does not create an account. The owner reviews requests and sends Supabase Auth invitations from a private, unlinked dashboard. That dashboard also manages members, community moderation, announcements, and mapped text fields on public pages. Page navigation uses `js/navigation.js`; `js/page-skeleton.js` displays a page-shaped skeleton until the app is ready, and `js/script.js` initializes the current page. Page content animates in after loading. The app supports system, light, and dark appearance preferences.
 
 The in-app lesson experience presents one step at a time—Learn, Explore, Practice, Check, and Finish—with course and lesson progress, notes, and completion tracking. Some courses use a generic fallback lesson path when authored course material is not available. See [APP_README.md](APP_README.md) for account behavior, data handling, and release checks.
+
+Accepted exchanges open a participant-only message thread. Members receive notifications and read receipts; they can hide chats or messages for themselves, unsend their own messages within 15 minutes, block new messages and exchange requests, and send private reports to moderators. Message reports may retain a copy of the reported message for review. The message-safety migration `20261225220000_message_safety_controls.sql` has been applied to the connected Skillex Supabase project; verify migration status before applying migrations to another project.
 
 ## App installation and updates
 

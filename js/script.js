@@ -3700,6 +3700,7 @@ function updateSkillPageMetadata(skill) {
 
 function renderSkillDetailPage() {
   const detailContainer = document.getElementById("skill-detail");
+  if (!detailContainer) return;
   const lessonList = document.getElementById("lesson-list");
   const courseOverview = document.getElementById("course-overview");
   const lessonView = document.getElementById("lesson-view");
@@ -6015,6 +6016,7 @@ function renderHomePage(isLoading = false) {
   if (!card) return;
   card.setAttribute("aria-busy", "false");
   const user = getCurrentUser();
+  card.classList.toggle("has-member-board", Boolean(user?.id));
 
   if (!user?.id) {
     const course = courses[0];
@@ -6051,7 +6053,7 @@ function renderHomePage(isLoading = false) {
         <p>Choose a skill to begin your first lesson.</p>
         <a class="hero-preview__action" href="browse.html">Explore skills <span aria-hidden="true">→</span></a>
       </div>
-      <div class="hero-preview__exchange-gate" id="home-exchange-board" role="status" aria-live="polite">
+      <div class="hero-preview__exchange-gate hero-preview__exchange-gate--member" id="home-exchange-board" role="status" aria-live="polite">
         Loading exchange information…
       </div>`;
     renderHomeExchangePanel();
@@ -6094,7 +6096,7 @@ function renderHomePage(isLoading = false) {
       </div>` : ""}
     ${nextTitle ? `<a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">Continue learning <span aria-hidden="true">→</span></a>`
       : `<a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">Review course <span aria-hidden="true">→</span></a>`}
-    <div class="hero-preview__exchange-gate" id="home-exchange-board" role="status" aria-live="polite">
+    <div class="hero-preview__exchange-gate hero-preview__exchange-gate--member" id="home-exchange-board" role="status" aria-live="polite">
       Loading exchange information…
     </div>`;
   renderHomeExchangePanel();

@@ -1354,6 +1354,7 @@ test("homepage visual hierarchy uses neutral course cards and readable actions",
   const root = path.join(__dirname, "..");
   const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
   const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
 
   assert.match(home, /<main class="home-page">/);
   assert.doesNotMatch(home, /A quieter way to grow/);
@@ -1361,6 +1362,10 @@ test("homepage visual hierarchy uses neutral course cards and readable actions",
   assert.match(styles, /\.home-page \.hero-search \.btn\s*\{[^}]*font-family:\s*"DM Sans"[^}]*font-weight:\s*700;/);
   assert.match(styles, /\.home-page \.hero-card--exchange\s*\{[^}]*background:\s*var\(--surface-1\);[^}]*backdrop-filter:\s*none;/);
   assert.match(styles, /html\.dark \.home-page \.hero-card--exchange,[\s\S]*?background:\s*var\(--surface-1\);[^}]*backdrop-filter:\s*none;/);
+  assert.match(app, /card\.classList\.toggle\("has-member-board", Boolean\(user\?\.id\)\)/);
+  assert.match(app, /hero-preview__exchange-gate hero-preview__exchange-gate--member/);
+  assert.match(styles, /\.home-page \.hero-card--exchange\.has-member-board \.hero-preview__exchange-gate--member\s*\{[^}]*position:\s*static;[^}]*margin-top:\s*16px;/);
+  assert.match(styles, /\.home-page \.hero-card--exchange\.has-member-board \.hero-preview__action\s*\{[^}]*background:\s*#0f4936;[^}]*color:\s*#fff;/);
   assert.match(styles, /\.home-page \.home-skill-grid \.skill-card:not\(\.skill-card--featured\),\s*\.home-page \.home-skill-grid \.skill-card:not\(\.skill-card--featured\):hover\s*\{[^}]*background:\s*var\(--surface-1\)/);
   assert.match(styles, /\.home-page \.home-skill-grid \.skill-card--featured,\s*\.home-page \.home-skill-grid \.skill-card--featured:hover\s*\{[^}]*background:\s*var\(--lime\)/);
   assert.match(styles, /\.home-page \.cta-section \.cta-box > \.btn,[\s\S]*?\{[^}]*background:\s*#D99A3A;[^}]*color:\s*#10251b;/);
@@ -1460,14 +1465,18 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
       `${page} should load the app version and lifecycle before the main script`
     );
     assert.match(html, /body\[data-page-loading="true"\] > :not\(\.page-skeleton\)/, page);
-    if (html.includes("og:image")) {
+    if (page === "index.html") {
+      assert.match(html, /property="og:image" content="https:\/\/skillex-hydev\.netlify\.app\/assets\/skillex-social\.png"/, page);
+      assert.match(html, /property="og:image:width" content="1200"/, page);
+      assert.match(html, /property="og:image:height" content="630"/, page);
+      assert.match(html, /name="twitter:card" content="summary_large_image"/, page);
+    } else if (html.includes("og:image")) {
       assert.match(html, /assets\/skillex-icon-512\.png/, page);
       assert.match(html, /name="twitter:card" content="summary"/, page);
     }
     const adminPage = fs.readFileSync(path.join(root, "hydev.html"), "utf8");
     assert.match(adminPage, /name="robots" content="noindex, nofollow"/);
     assert.doesNotMatch(adminPage, /js\/navigation\.js|js\/script\.js/);
-    assert.doesNotMatch(html, /assets\/skillex-social\.png/, page);
   }
 
   for (const page of ["privacy.html", "terms.html"]) {
