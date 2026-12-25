@@ -80,15 +80,18 @@
         <p class="eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Login eyebrow">Member access</p>
         <h1 data-cms-key="hero-title" data-cms-label="Login heading">Log into Skillex</h1>
         <p class="auth-notice" id="login-required-notice" role="status" aria-live="polite" hidden></p>
-        <form class="contact-form auth-form" id="login-form" autocomplete="on">
+        <form class="contact-form auth-form" id="login-form" autocomplete="on" novalidate>
           <label>
             Email
             <input type="email" name="email" placeholder="you@example.com" autocomplete="email" required />
           </label>
-          <label>
-            Password
-            <input type="password" name="password" placeholder="Your password" autocomplete="current-password" required />
-          </label>
+          <div class="password-field">
+            <label for="login-password">Password</label>
+            <div class="password-field__control">
+              <input id="login-password" type="password" name="password" placeholder="Your password" autocomplete="current-password" required />
+              <button class="password-visibility-toggle" type="button" data-password-visibility aria-controls="login-password" aria-label="Show password" aria-pressed="false">Show</button>
+            </div>
+          </div>
           <p class="auth-link"><a href="forgot-password.html">Forgot your password?</a></p>
           <button class="btn" type="submit">Login</button>
           <p class="form-status" id="login-status" role="status" aria-live="polite"></p>

@@ -133,7 +133,9 @@ test("guest settings expose preferences while account controls stay member-only"
   assert.match(settings, /id="data-settings"[^>]*data-auth="member-only" hidden/);
   assert.match(settings, /id="security-settings"[^>]*data-auth="member-only" hidden/);
   assert.match(settings, /id="account-settings"[^>]*data-auth="member-only" hidden/);
-  assert.match(app, /const protectedPages = \["dashboard\.html", "profile\.html", "saved-skills\.html"\]/);
-  assert.equal([...navigation.matchAll(/class="quick-nav__link" data-mobile-primary href="/g)].length, 6);
-  assert.match(navigation, /data-mobile-primary href="settings\.html"/);
+  assert.match(app, /const protectedPages = \["dashboard\.html", "profile\.html", "saved-skills\.html", "messages\.html"\]/);
+  assert.equal([...navigation.matchAll(/class="quick-nav__link" data-mobile-primary href="/g)].length, 5);
+  assert.doesNotMatch(navigation, /data-mobile-primary href="settings\.html"/);
+  assert.match(navigation, /href="settings\.html" data-auth="settings"/);
+  assert.match(navigation, /href="messages\.html" data-auth="member-only"/);
 });

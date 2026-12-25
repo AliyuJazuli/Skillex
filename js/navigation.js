@@ -11,6 +11,7 @@
     "forgot-password.html",
     "index.html",
     "login.html",
+    "messages.html",
     "privacy.html",
     "profile.html",
     "reset-password.html",
@@ -23,7 +24,9 @@
   ]);
   const resolveRoute = (url) => {
     if (url.origin !== window.location.origin) return null;
-    if (url.pathname.endsWith(".html")) return url;
+    if (url.pathname.endsWith(".html")) {
+      return appPages.has(url.pathname.split("/").pop()) ? url : null;
+    }
 
     const pathname = url.pathname.replace(/\/+$/, "");
     const filename = pathname.split("/").pop() || "index";
@@ -74,20 +77,22 @@
   }
 
   const pageSkeleton = window.SkillexPageSkeleton;
-  let navigationLoadingTimer = null;
 
-  function setNavigationLoading(isLoading, target = window.SKILLEX_ROUTE_URL) {
-    if (isLoading) {
-      window.clearTimeout(navigationLoadingTimer);
-      navigationLoadingTimer = window.setTimeout(() => {
-        pageSkeleton?.show(target.pathname);
-      }, 180);
-      return;
-    }
-    window.clearTimeout(navigationLoadingTimer);
-    navigationLoadingTimer = null;
-    pageSkeleton?.hide();
+  function preventPageScrollOutsideOpenMenu(event) {
+    const openMenu = document.querySelector(".quick-nav.is-expanded .quick-nav__menu");
+    if (!openMenu || openMenu.contains(event.target)) return;
+    event.preventDefault();
   }
+
+  document.addEventListener("wheel", preventPageScrollOutsideOpenMenu, { passive: false });
+  document.addEventListener("touchmove", preventPageScrollOutsideOpenMenu, { passive: false });
+  document.addEventListener("keydown", (event) => {
+    const openMenu = document.querySelector(".quick-nav.is-expanded .quick-nav__menu");
+    if (!openMenu || openMenu.contains(event.target)) return;
+    if (["ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp"].includes(event.key)) {
+      event.preventDefault();
+    }
+  });
 
   function positionActiveIndicator(linksViewport, activeLink) {
     const update = String((Number(linksViewport.dataset.indicatorUpdate) || 0) + 1);
@@ -143,7 +148,8 @@
 
   function loadScripts(documentToRender) {
     const scripts = [...documentToRender.body.querySelectorAll("script")];
-    return scripts.reduce((queue, sourceScript) => queue.then(() => {
+    const pendingScripts = [];
+    scripts.forEach((sourceScript) => {
       if (sourceScript.src.endsWith("/js/navigation.js")
         || sourceScript.src.endsWith("/js/page-skeleton.js")) return;
       if (sourceScript.src.includes("/@supabase/supabase-js@2") && window.supabase?.createClient) return;
@@ -152,18 +158,21 @@
         script.setAttribute(attribute.name, attribute.value);
       }
       if (sourceScript.src) {
-        return new Promise((resolve, reject) => {
-          script.addEventListener("load", () => {
-            if (sourceScript.src.endsWith("/js/script.js")) resolve(window.SkillexAppReady);
-            else resolve();
-          }, { once: true });
+        script.async = false;
+        pendingScripts.push(new Promise((resolve, reject) => {
+          script.addEventListener("load", resolve, { once: true });
           script.addEventListener("error", () => reject(new Error(`Could not load ${sourceScript.src}.`)), { once: true });
           document.body.append(script);
-        });
+        }));
+        return;
       }
       script.textContent = sourceScript.textContent;
       document.body.append(script);
-    }), Promise.resolve());
+    });
+    return Promise.allSettled(pendingScripts).then((results) => {
+      const failedScript = results.find((result) => result.status === "rejected");
+      if (failedScript) throw failedScript.reason;
+    });
   }
 
   async function replaceHead(nextDocument) {
@@ -277,7 +286,7 @@
     const logo = siteHeader.querySelector(".logo");
     if (logo && logo.dataset.branded !== "true") {
       logo.innerHTML = `
-        <svg class="brand-mark" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+        <svg class="brand-mark" width="38" height="38" viewBox="0 0 512 512" fill="none" aria-hidden="true">
           <defs>
             <linearGradient id="skillex-brand-flow" x1="120" y1="126" x2="397" y2="393" gradientUnits="userSpaceOnUse">
               <stop stop-color="#B9F2D8"></stop>
@@ -322,7 +331,6 @@
             <a class="quick-nav__link" data-mobile-primary href="dashboard.html" data-auth="dashboard" data-desktop-label="Dashboard" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg><span>Dashboard</span></a>
             <a class="quick-nav__link" data-mobile-primary href="swap.html" data-desktop-label="Exchange"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h15l-3-3M20 17H5l3 3"/></svg><span>Exchange</span></a>
             <a class="quick-nav__link" data-mobile-primary href="communities.html"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
-            <a class="quick-nav__link" data-mobile-primary href="settings.html" data-auth="settings" data-desktop-label="Settings" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.8 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.8-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.8-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.8 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z"/></svg><span>Settings</span></a>
           </nav>
           <nav class="quick-nav__links quick-nav__menu" id="quick-nav-menu" aria-label="More navigation" hidden>
             <div class="quick-nav__menu-intro">
@@ -339,6 +347,7 @@
             <section class="quick-nav__menu-group" aria-labelledby="quick-nav-menu-connect">
               <h2 id="quick-nav-menu-connect">Connect</h2>
               <div class="quick-nav__menu-items">
+                <a class="quick-nav__link" href="messages.html" data-auth="member-only" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-5 4v-4.5a2 2 0 0 1-2-2z"/><path d="M8 8h8m-8 4h5"/></svg><span>Messages</span><span class="messages-nav-badge" data-message-count hidden></span></a>
                 <a class="quick-nav__link" href="communities.html"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
                 <a class="quick-nav__link" href="swap.html" aria-label="Exchange"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h15l-3-3M20 17H5l3 3"/></svg><span>Exchange</span></a>
               </div>
@@ -397,20 +406,18 @@
     };
     const setExpanded = (expanded) => {
       quickNav.classList.toggle("is-expanded", expanded);
+      siteHeader?.classList.toggle("quick-nav-open", expanded);
       moreButton.setAttribute("aria-expanded", String(expanded));
       moreButton.setAttribute("aria-label", expanded ? "Close menu" : closedLabel());
       menu.hidden = !expanded;
       const backdrop = document.querySelector(".quick-nav__backdrop");
       if (backdrop) backdrop.hidden = !expanded;
-      document.documentElement.classList.toggle("quick-nav-menu-open", expanded);
-      document.body.classList.toggle("quick-nav-menu-open", expanded);
       positionCurrentActiveIndicator(quickNav);
     };
     quickNav.classList.remove("is-expanded");
+    siteHeader?.classList.remove("quick-nav-open");
     menu.hidden = true;
     menuBackdrop.hidden = true;
-    document.documentElement.classList.remove("quick-nav-menu-open");
-    document.body.classList.remove("quick-nav-menu-open");
     moreButton.setAttribute("aria-expanded", "false");
     moreButton.setAttribute("aria-label", closedLabel());
 
@@ -435,7 +442,7 @@
       document.addEventListener("keydown", (event) => {
         if (event.key !== "Escape" || !quickNav.classList.contains("is-expanded")) return;
         setExpanded(false);
-        moreButton.focus();
+        moreButton.focus({ preventScroll: true });
       });
       document.addEventListener("click", (event) => {
         const eventPath = event.composedPath();
@@ -464,6 +471,7 @@
           "index.html": "Home",
           "browse.html": "Discover",
           "dashboard.html": "Dashboard",
+          "messages.html": "Messages",
           "swap.html": "Exchange",
           "communities.html": "Community",
           "saved-skills.html": "Saved",
@@ -556,8 +564,7 @@
       if (siteHeader) document.body.insertBefore(quickNavigation, siteHeader.nextSibling);
       else document.body.append(quickNavigation);
     }
-    renderQuickNavigation(true);
-    setNavigationLoading(false, target);
+    renderQuickNavigation();
     getPageMain()?.setAttribute("aria-busy", "true");
     await loadScripts(nextDocument);
     if (!window.SkillexAppReady) throw new Error("Skillex did not report app readiness.");
@@ -566,7 +573,6 @@
       const quickNav = document.querySelector(".quick-nav");
       if (quickNav) positionCurrentActiveIndicator(quickNav);
       getPageMain()?.removeAttribute("aria-busy");
-      setNavigationLoading(false, target);
       if (initialized) window.scrollTo(0, 0);
     }
   }
@@ -585,10 +591,20 @@
 
     const sequence = ++navigationSequence;
     const routePath = `${target.pathname}${target.search}${target.hash}`;
-    setNavigationLoading(true, target);
+    getPageMain()?.setAttribute("aria-busy", "true");
     try {
-      const response = await fetch(routePath, { headers: { "X-Skillex-Navigation": "1" } });
-      if (!response.ok) throw new Error(`Page request failed (${response.status}).`);
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 20000);
+      let response;
+      try {
+        response = await fetch(routePath, {
+          headers: { "X-Skillex-Navigation": "1" },
+          signal: controller.signal
+        });
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      if (!response.ok) throw Object.assign(new Error("Page request failed."), { status: response.status });
       const html = await response.text();
       if (sequence !== navigationSequence) return;
       try {
@@ -605,14 +621,44 @@
     } catch (error) {
       if (sequence === navigationSequence) {
         console.error("Skillex page navigation failed:", error);
-        window.SkillexShowToast?.("This page could not be loaded. Please try again.", "error");
+        const status = Number(error?.status) || 0;
+        let message = "We couldn't load this page. Please try again.";
+        if (navigator.onLine === false) {
+          message = "You're offline. Reconnect to open this page.";
+        } else if (error?.name === "AbortError") {
+          message = "This page took too long to load. Check your connection and try again.";
+        } else if (status === 404) {
+          message = "This page could not be found. Choose another page or go back.";
+        } else if (status === 401 || status === 403) {
+          message = "You need the right Skillex access to open this page. Log in or request an invitation.";
+        } else if (status >= 500) {
+          message = "Skillex is temporarily unavailable. Please try again in a moment.";
+        } else if (error instanceof TypeError || /could not load .*https?:/i.test(error?.message || "")) {
+          message = "We couldn't reach Skillex. Check your connection and try again.";
+        }
+        window.SkillexShowToast?.(message, "error", 7500);
         getPageMain()?.removeAttribute("aria-busy");
-        setNavigationLoading(false, target);
       }
     }
   }
 
+  function replaceRouteState(url) {
+    const target = resolveRoute(new URL(url, window.location.origin));
+    if (!target) return false;
+    const routePath = `${target.pathname}${target.search}${target.hash}`;
+    window.SKILLEX_ROUTE_URL = target;
+    renderedRoute = target.href;
+    try {
+      sessionStorage.setItem(routeKey, routePath);
+    } catch (error) {
+      console.error("Could not save the current Skillex page:", error);
+    }
+    history.replaceState({ skillexRoute: routePath }, "", window.location.origin);
+    return true;
+  }
+
   window.SkillexNavigate = navigate;
+  window.SkillexReplaceRouteState = replaceRouteState;
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const anchor = event.target.closest("a[href]");
@@ -627,6 +673,13 @@
   window.addEventListener("popstate", (event) => {
     const directRoute = resolveRoute(new URL(window.location.href))?.href || "/index.html";
     navigate(event.state?.skillexRoute || directRoute, "none");
+  });
+
+  window.addEventListener("offline", () => {
+    window.SkillexShowToast?.("You're offline. Pages and saved actions may be unavailable until you reconnect.", "error", 8000);
+  });
+  window.addEventListener("online", () => {
+    window.SkillexShowToast?.("You're back online. You can try that action again.", "success", 5000);
   });
 
   renderQuickNavigation();

@@ -6,6 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "js", "modules", "learning-ui.js"), "utf8");
 const learningDataSource = fs.readFileSync(path.join(__dirname, "..", "js", "modules", "learning-data.js"), "utf8");
+const appSource = fs.readFileSync(path.join(__dirname, "..", "js", "script.js"), "utf8");
 
 test("lesson renderer keeps HTML examples and code in text contexts", () => {
   const lessonView = {
@@ -135,6 +136,83 @@ test("course units preserve every authored lesson while grouping it into five un
   });
   assert.deepEqual(groupedTitles, lessons.map((lesson) => lesson.title));
   assert.ok(units.every((unit) => unit.lessons.length > 0));
+});
+
+test("every catalog skill has tool-based practice and a concrete mini project", () => {
+  const guidesSource = appSource.match(/const skillTeachingGuides = \{[\s\S]*?\n\};/)?.[0];
+  const activitiesSource = appSource.match(/const coursePracticeActivities = \{[\s\S]*?\n\};/)?.[0];
+  const enrichSource = appSource.match(/function enrichLesson\(skill, lesson, index, allLessons\) \{[\s\S]*?\n\}\n\nconst courseLessonPlans/)?.[0]
+    ?.replace(/\n\nconst courseLessonPlans$/, "");
+  assert.ok(guidesSource, "every course should have a teaching guide");
+  assert.ok(activitiesSource, "generated courses should have tailored practical tasks");
+  assert.ok(enrichSource, "course lessons should be enriched with hands-on work");
+
+  const context = {};
+  vm.runInNewContext(
+    `${guidesSource}\n${activitiesSource}\n${enrichSource}\nthis.skillTeachingGuides = skillTeachingGuides;\nthis.coursePracticeActivities = coursePracticeActivities;\nthis.enrichLesson = enrichLesson;`,
+    context
+  );
+
+  const expectedSkills = [
+    "HTML & CSS", "JavaScript", "Python", "AI Automation", "AI Prompt Engineering",
+    "UI/UX Design", "Graphic Design", "Photography", "Mathematics", "Public Speaking",
+    "Video Editing", "HTML", "CSS", "Kotlin", "Mobile App Development",
+    "Entrepreneurship", "Communication Skills"
+  ].sort();
+  assert.deepEqual(Object.keys(context.skillTeachingGuides).sort(), expectedSkills);
+
+  const expectedGeneratedCourses = [
+    "Mathematics", "Public Speaking", "Video Editing", "HTML", "CSS", "Kotlin",
+    "Mobile App Development", "Entrepreneurship", "Communication Skills"
+  ].sort();
+  assert.deepEqual(Object.keys(context.coursePracticeActivities).sort(), expectedGeneratedCourses);
+  for (const activities of Object.values(context.coursePracticeActivities)) {
+    assert.equal(activities.length, 6);
+    assert.ok(activities.every((activity) => activity.length > 40));
+  }
+
+  for (const title of expectedSkills) {
+    const guide = context.skillTeachingGuides[title];
+    assert.ok(guide.tools, `${title} should name accessible tools`);
+    assert.ok(guide.output, `${title} should specify evidence to save`);
+    const generatedLesson = context.enrichLesson(
+      { id: title.toLowerCase().replaceAll(" ", "-"), title },
+      {
+        title: "Practice workflow",
+        interactive: "Try the current task.",
+        exercises: [`Complete a 20-minute ${title} drill`],
+        miniProject: `Create a small ${title} project that solves a real student problem and share it for feedback.`
+      },
+      0,
+      []
+    );
+
+    assert.match(generatedLesson.interactive, new RegExp(guide.tools.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(generatedLesson.miniProject, new RegExp(guide.project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(generatedLesson.miniProject, new RegExp(guide.output.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(generatedLesson.miniProject, /solves a real student problem/);
+    if (context.coursePracticeActivities[title]) {
+      assert.match(generatedLesson.interactive, new RegExp(context.coursePracticeActivities[title][0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+      assert.notEqual(generatedLesson.exercises[0], `Complete a 20-minute ${title} drill`);
+    }
+  }
+});
+
+test("remote course content keeps the locally enriched practical instructions", () => {
+  const mergeSource = appSource.match(/function mergeLocalCoursePractice\(content, localSkill\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(mergeSource, "course hydration should preserve local practice content");
+  const context = {};
+  vm.runInNewContext(`${mergeSource}\nthis.mergeLocalCoursePractice = mergeLocalCoursePractice;`, context);
+
+  const merged = context.mergeLocalCoursePractice(
+    { lessonDetails: [{ title: "Practice workflow", interactive: "Older task", exercises: ["Old exercise"], miniProject: "Old project", explanation: "Keep this authored explanation" }] },
+    { lessonDetails: [{ title: "Practice workflow", interactive: "Use Figma and test a prototype", exercises: ["Test with a peer"], miniProject: "Build and share the prototype" }] }
+  );
+
+  assert.equal(merged.lessonDetails[0].interactive, "Use Figma and test a prototype");
+  assert.deepEqual(Array.from(merged.lessonDetails[0].exercises), ["Test with a peer"]);
+  assert.equal(merged.lessonDetails[0].miniProject, "Build and share the prototype");
+  assert.equal(merged.lessonDetails[0].explanation, "Keep this authored explanation");
 });
 
 test("mobile lesson layout hides the browser scrollbar without disabling scrolling", () => {

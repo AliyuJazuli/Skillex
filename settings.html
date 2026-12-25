@@ -50,7 +50,6 @@
         <span class="logo">Skillex</span>
         <div class="nav-actions">
           <button class="theme-toggle" type="button" aria-label="Toggle color theme"><span class="theme-toggle__icon">☀️</span></button>
-          <a href="dashboard.html" class="btn btn-sm" data-auth="dashboard">Dashboard</a>
         </div>
       </nav>
     </header>
@@ -230,18 +229,27 @@
                 </div>
               </div>
               <div class="settings-password-fields">
-                <label>
-                  Current password
-                  <input type="password" name="currentPassword" autocomplete="current-password" required />
-                </label>
-                <label>
-                  New password
-                  <input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" required />
-                </label>
-                <label>
-                  Confirm new password
-                  <input type="password" name="confirmPassword" autocomplete="new-password" minlength="8" maxlength="128" required />
-                </label>
+                <div class="password-field">
+                  <label for="settings-current-password">Current password</label>
+                  <div class="password-field__control">
+                    <input id="settings-current-password" type="password" name="currentPassword" autocomplete="current-password" required />
+                    <button class="password-visibility-toggle" type="button" data-password-visibility aria-controls="settings-current-password" aria-label="Show password" aria-pressed="false">Show</button>
+                  </div>
+                </div>
+                <div class="password-field">
+                  <label for="settings-new-password">New password</label>
+                  <div class="password-field__control">
+                    <input id="settings-new-password" type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" required />
+                    <button class="password-visibility-toggle" type="button" data-password-visibility aria-controls="settings-new-password" aria-label="Show password" aria-pressed="false">Show</button>
+                  </div>
+                </div>
+                <div class="password-field">
+                  <label for="settings-confirm-password">Confirm new password</label>
+                  <div class="password-field__control">
+                    <input id="settings-confirm-password" type="password" name="confirmPassword" autocomplete="new-password" minlength="8" maxlength="128" required />
+                    <button class="password-visibility-toggle" type="button" data-password-visibility aria-controls="settings-confirm-password" aria-label="Show password" aria-pressed="false">Show</button>
+                  </div>
+                </div>
               </div>
               <div class="detail-actions">
                 <button class="btn" type="submit">Update password</button>
@@ -289,7 +297,10 @@
         <h2 id="delete-account-dialog-title">Delete your account?</h2>
         <p id="delete-account-description">Your profile and learning data will be permanently deleted. Enter your current password and type DELETE to confirm.</p>
         <label for="delete-account-password">Current password</label>
-        <input id="delete-account-password" name="password" type="password" autocomplete="current-password" required />
+        <div class="password-field__control">
+          <input id="delete-account-password" name="password" type="password" autocomplete="current-password" required />
+          <button class="password-visibility-toggle" type="button" data-password-visibility aria-controls="delete-account-password" aria-label="Show password" aria-pressed="false">Show</button>
+        </div>
         <label for="delete-account-confirmation">Type DELETE to confirm</label>
         <input id="delete-account-confirmation" name="confirmation" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="DELETE" required />
         <p class="form-status" id="delete-account-status" role="status" aria-live="polite"></p>

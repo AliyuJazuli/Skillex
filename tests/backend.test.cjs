@@ -86,6 +86,14 @@ function createQueryClient(responses = {}) {
           this.filters.push(["eq", column, value]);
           return this;
         },
+        neq(column, value) {
+          this.filters.push(["neq", column, value]);
+          return this;
+        },
+        is(column, value) {
+          this.filters.push(["is", column, value]);
+          return this;
+        },
         in(column, values) {
           this.filters.push(["in", column, values]);
           return this;
@@ -104,6 +112,11 @@ function createQueryClient(responses = {}) {
         },
         delete() {
           this.operation = "delete";
+          return this;
+        },
+        update(values) {
+          this.operation = "update";
+          this.values = values;
           return this;
         },
         insert(values) {
@@ -142,6 +155,123 @@ function createQueryClient(responses = {}) {
   };
   return { client, calls };
 }
+
+test("sending a swap message trims its body and binds it to the current request participant", async () => {
+  const message = {
+    id: "message-id",
+    swap_request_id: "request-id",
+    sender_id: "member-id",
+    body: "Hello there",
+    created_at: "2026-12-25T12:00:00Z",
+    read_at: null
+  };
+  const { client, calls } = createQueryClient({
+    swap_messages: { insert: { data: message, error: null } }
+  });
+  const backend = createBackend(client);
+
+  const result = await backend.sendSwapMessage("request-id", "member-id", "  Hello there  ");
+
+  assert.equal(result.body, "Hello there");
+  const insertCall = calls.find((call) => call.operation === "insert");
+  assert.equal(insertCall.table, "swap_messages");
+  assert.deepEqual(JSON.parse(JSON.stringify(insertCall.values)), {
+    swap_request_id: "request-id",
+    sender_id: "member-id",
+    body: "Hello there"
+  });
+});
+
+test("loading a swap conversation returns the newest page in chronological order", async () => {
+  const { client, calls } = createQueryClient({
+    swap_messages: {
+      select: {
+        data: [
+          { id: "newer", created_at: "2026-12-25T12:02:00Z" },
+          { id: "older", created_at: "2026-12-25T12:01:00Z" }
+        ],
+        error: null
+      }
+    }
+  });
+  const backend = createBackend(client);
+
+  const messages = await backend.loadSwapMessages("request-id", 50);
+
+  assert.deepEqual(messages.map((entry) => entry.id), ["older", "newer"]);
+  const queryCall = calls.find((call) => call.filters);
+  assert.deepEqual(JSON.parse(JSON.stringify(queryCall.filters)), [["eq", "swap_request_id", "request-id"]]);
+});
+
+test("marking messages read only targets unread messages from the conversation partner", async () => {
+  const { client, calls } = createQueryClient({
+    swap_messages: { update: { data: [{ id: "message-id" }], error: null } }
+  });
+  const backend = createBackend(client);
+
+  const updated = await backend.markSwapMessagesRead("request-id", "member-id");
+
+  assert.equal(updated.length, 1);
+  const updateCall = calls.find((call) => call.operation === "update");
+  assert.deepEqual(JSON.parse(JSON.stringify(updateCall.filters)), [
+    ["eq", "swap_request_id", "request-id"],
+    ["neq", "sender_id", "member-id"],
+    ["is", "read_at", null]
+  ]);
+});
+
+test("requesters can dismiss each accepted-request notification only once", async () => {
+  const { client, calls } = createQueryClient({
+    swap_requests: { update: { data: [{ id: "request-id" }], error: null } }
+  });
+  const backend = createBackend(client);
+
+  assert.equal(await backend.markSwapAcceptanceSeen("request-id", "requester-id"), true);
+  const updateCall = calls.find((call) => call.operation === "update");
+  assert.ok(Number.isFinite(Date.parse(updateCall.values.requester_acceptance_seen_at)));
+  assert.deepEqual(JSON.parse(JSON.stringify(updateCall.filters)), [
+    ["eq", "id", "request-id"],
+    ["eq", "requester_id", "requester-id"],
+    ["is", "requester_acceptance_seen_at", null]
+  ]);
+});
+
+test("missing messaging migration reports its exact setup step", async () => {
+  const { client } = createQueryClient({
+    swap_messages: {
+      select: {
+        data: null,
+        error: { code: "PGRST205", message: "Could not find table public.swap_messages in the schema cache" }
+      }
+    }
+  });
+  const backend = createBackend(client);
+
+  await assert.rejects(
+    backend.loadSwapMessages("request-id"),
+    /20261225202800_in_site_messages\.sql/
+  );
+});
+
+test("messaging is protected by accepted-request participant policies and wired into navigation", () => {
+  const root = path.join(__dirname, "..");
+  const migration = fs.readFileSync(path.join(root, "supabase", "migrations", "20261225202800_in_site_messages.sql"), "utf8");
+  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
+  const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  const page = fs.readFileSync(path.join(root, "messages.html"), "utf8");
+
+  assert.match(migration, /sender_id = \(select auth\.uid\(\)\)/);
+  assert.match(migration, /request\.status = 'accepted'/);
+  assert.match(migration, /request\.accepted_at is not null/);
+  assert.match(migration, /Recipients can mark messages read/);
+  assert.match(migration, /Only the requester can dismiss an accepted exchange notification/);
+  assert.match(app, /"messages\.html"\]/);
+  assert.match(app, /"messages\.html",\s*"profile\.html"/);
+  assert.match(app, /if \(status === "accepted"\) navigateTo\(`messages\.html\?requestId=/);
+  assert.match(navigation, /href="messages\.html" data-auth="member-only"/);
+  assert.match(page, /id="messages-compose"/);
+  assert.match(page, /id="messages-search"/);
+});
 
 test("public onboarding requests access instead of creating an account", () => {
   const backend = createBackend({ auth: { signUp: () => assert.fail("public sign-up must not be called") } });
@@ -517,6 +647,29 @@ test("backend operations surface Supabase errors", async () => {
   await assert.rejects(backend.signIn("learner@example.com", "password"), failure);
 });
 
+test("missing custom-skill schema reports the migration required to fix it", async () => {
+  const client = {
+    auth: {},
+    from() {
+      return {
+        select() { return this; },
+        eq() { return this; },
+        then(resolve, reject) {
+          return Promise.resolve({
+            data: null,
+            error: Object.assign(new Error("column profile_skills.custom_skill does not exist"), { code: "42703" })
+          }).then(resolve, reject);
+        }
+      };
+    }
+  };
+  const backend = createBackend(client);
+
+  await assert.rejects(backend.loadProfileSkills("member-1"), {
+    message: /Apply supabase\/migrations\/20261115120000_support_custom_swap_skills\.sql/
+  });
+});
+
 test("backend sends password reset links and updates passwords", async () => {
   const calls = [];
   const backend = createBackend({
@@ -798,7 +951,9 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(styles, /@media \(max-width: 767px\) \{\s*\.site-header \.navbar\s*\{\s*display:\s*grid/);
   assert.match(styles, /\.site-header \.quick-nav\s*\{\s*position:\s*static;/);
   assert.match(navigation, /matchMedia\("\(min-width: 768px\)"\)/);
-  assert.match(styles, /body\.page-entering > \.quick-nav\s*\{\s*animation-name:\s*quick-nav-enter;/);
+  assert.doesNotMatch(styles, /body:has\(\.quick-nav\) > main\s*\{\s*transition:\s*opacity/);
+  assert.doesNotMatch(styles, /data-page-navigating/);
+  assert.doesNotMatch(styles, /body\.page-entering > \.quick-nav/);
   assert.match(styles, /\.quick-nav__links\s*\{\s*position:\s*static;\s*display:\s*flex;\s*width:\s*max-content;[^}]*border-radius:\s*999px;/);
   assert.match(styles, /\.quick-nav__menu\s*\{\s*display:\s*none;\s*\}/);
   assert.match(styles, /\.quick-nav\.is-expanded \.quick-nav__menu\s*\{\s*display:\s*grid;\s*\}/);
@@ -872,9 +1027,96 @@ test("public header logos are static and not home links", () => {
   }
 });
 
+test("password visibility controls are accessible and toggle input visibility", () => {
+  const root = path.join(__dirname, "..");
+  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
+  const helper = app.match(/function attachPasswordVisibility\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(helper, "the app should initialize password visibility controls");
+
+  for (const page of ["login.html", "complete-profile.html", "reset-password.html", "settings.html", "hydev.html"]) {
+    const html = fs.readFileSync(path.join(root, page), "utf8");
+    const passwordInputs = [...html.matchAll(/<input\b[^>]*type="password"[^>]*>/g)];
+    const visibilityControls = [...html.matchAll(/<button\b[^>]*data-password-visibility[^>]*>/g)];
+    assert.equal(visibilityControls.length, passwordInputs.length, `${page} should have one visibility control per password`);
+    for (const [input] of passwordInputs) {
+      const id = input.match(/\bid="([^"]+)"/)?.[1];
+      assert.ok(id, `${page} password inputs should have IDs`);
+      assert.match(html, new RegExp(`<button\\b[^>]*data-password-visibility[^>]*aria-controls="${id}"`), page);
+    }
+  }
+  const admin = fs.readFileSync(path.join(root, "js", "admin.js"), "utf8");
+  assert.match(admin, /querySelectorAll\("\[data-password-visibility\]"\)/);
+
+  const attributes = new Map([
+    ["aria-controls", "test-password"],
+    ["aria-pressed", "false"]
+  ]);
+  const listeners = new Map();
+  const toggle = {
+    dataset: {},
+    textContent: "Show",
+    getAttribute: (name) => attributes.get(name) || null,
+    setAttribute: (name, value) => attributes.set(name, value),
+    addEventListener: (name, listener) => listeners.set(name, listener)
+  };
+  const input = { type: "password" };
+  const context = {
+    document: {
+      querySelectorAll: () => [toggle],
+      getElementById: (id) => id === "test-password" ? input : null
+    }
+  };
+  vm.runInNewContext(`${helper}; attachPasswordVisibility();`, context);
+  listeners.get("click")();
+  assert.equal(input.type, "text");
+  assert.equal(toggle.textContent, "Hide");
+  assert.equal(attributes.get("aria-pressed"), "true");
+  listeners.get("click")();
+  assert.equal(input.type, "password");
+  assert.equal(toggle.textContent, "Show");
+  assert.equal(attributes.get("aria-pressed"), "false");
+});
+
+test("invalid login credentials mark both fields and clear their invalid state", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "js", "script.js"), "utf8");
+  const helper = app.match(/function setLoginCredentialInvalidState\(form, invalid\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(helper, "the app should centralize credential error state");
+
+  const fields = ["email", "password"].map(() => {
+    const attributes = new Map();
+    return {
+      attributes,
+      setAttribute: (name, value) => attributes.set(name, value),
+      removeAttribute: (name) => attributes.delete(name)
+    };
+  });
+  const classes = new Set();
+  const form = {
+    querySelectorAll: () => fields,
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name)
+    },
+    offsetWidth: 1
+  };
+  const context = {};
+  vm.runInNewContext(`${helper}; this.setLoginCredentialInvalidState = setLoginCredentialInvalidState;`, context);
+  context.setLoginCredentialInvalidState(form, true);
+  assert.ok(fields.every((field) => field.attributes.get("aria-invalid") === "true"));
+  assert.ok(classes.has("is-invalid"));
+
+  context.setLoginCredentialInvalidState(form, false);
+  assert.ok(fields.every((field) => !field.attributes.has("aria-invalid")));
+  assert.ok(!classes.has("is-invalid"));
+  assert.match(app, /invalid login credentials\|invalid email or password/i);
+  assert.match(app, /setLoginCredentialInvalidState\(form, true\)/);
+  assert.match(app, /if \(!form\.checkValidity\(\)\) \{[\s\S]*?input\.validity\.typeMismatch/);
+});
+
 test("page navigation keeps stylesheets active and shows page-specific skeletons", () => {
   const root = path.join(__dirname, "..");
   const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  const skeletonSource = fs.readFileSync(path.join(root, "js", "page-skeleton.js"), "utf8");
   const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
   const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
 
@@ -884,7 +1126,10 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(navigation, /async function replaceHead\(nextDocument\)/);
   assert.match(navigation, /const existingStylesheets = new Map/);
   assert.match(navigation, /document\.body\.replaceChildren\(\.\.\.bodyNodes, pageSkeleton\.element\)/);
-  assert.match(navigation, /resolve\(window\.SkillexAppReady\)/);
+  assert.match(navigation, /renderQuickNavigation\(\);\s*getPageMain\(\)\?\.setAttribute\("aria-busy", "true"\);/);
+  assert.match(navigation, /script\.async = false/);
+  assert.match(navigation, /return Promise\.allSettled\(pendingScripts\)/);
+  assert.doesNotMatch(skeletonSource, /offsetWidth|page-entering/);
   assert.match(navigation, /function getPageMain\(\) \{\s*return \[\.\.\.document\.querySelectorAll\("main"\)\]\s*\.find\(\(main\) => !main\.closest\("\.page-skeleton"\)\) \|\| null;\s*\}/);
   assert.doesNotMatch(navigation, /data-history-back|history\.back\(\)/);
   assert.match(navigation, /"privacy\.html": \["index\.html", "Home"\]/);
@@ -899,7 +1144,7 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(navigation, /firstMoreLink\?\.focus\(\{ preventScroll: true \}\)/);
   assert.match(navigation, /if \(backdrop\) backdrop\.hidden = !expanded;/);
   assert.match(styles, /\.site-header \.quick-nav__menu \.quick-nav__link span\s*\{[^}]*display: inline/);
-  assert.match(styles, /position: fixed;\s*top: calc\(env\(safe-area-inset-top\) \+ 64px\);\s*right: 6px;/);
+  assert.match(styles, /position: fixed;\s*top: calc\(env\(safe-area-inset-top\) \+ 68px\);\s*right: 8px;/);
   assert.match(styles, /\.site-header \.nav-actions \.theme-toggle\s*\{\s*width: 44px;\s*min-width: 44px;\s*height: 44px;/);
   assert.match(styles, /\.site-header \.nav-actions \.theme-toggle\s*\{\s*display:\s*none !important;\s*\}/);
   assert.match(styles, /\.quick-nav__menu-items\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/);
@@ -909,15 +1154,26 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(styles, /\.site-header \.quick-nav__more::before\s*\{\s*display:\s*none !important;\s*content:\s*none !important;/);
   assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\[href="dashboard\.html"\] svg\s*\{\s*display:\s*block;\s*width:\s*21px;/);
   assert.match(styles, /\.quick-nav__backdrop\s*\{\s*position:\s*fixed;\s*z-index:\s*999;\s*inset:\s*0;/);
-  assert.match(styles, /html\.quick-nav-menu-open,\s*body\.quick-nav-menu-open\s*\{\s*overflow:\s*hidden !important;/);
+  assert.doesNotMatch(styles, /quick-nav-menu-open/);
+  assert.match(styles, /\.site-header \.quick-nav\.is-expanded \.quick-nav__menu\s*\{\s*position:\s*fixed;\s*top:\s*calc\(env\(safe-area-inset-top\) \+ 68px\);\s*right:\s*8px;/);
   assert.match(styles, /@keyframes nav-icon-counter-breathe/);
   assert.match(styles, /backdrop-filter:\s*blur\(36px\) saturate\(155%\)/);
-  assert.match(navigation, /document\.documentElement\.classList\.toggle\("quick-nav-menu-open", expanded\)/);
+  assert.match(styles, /html\.dark \.learning-panel,\s*body\.dark \.learning-panel\s*\{[^}]*background:\s*transparent;/);
+  assert.match(navigation, /document\.addEventListener\("wheel", preventPageScrollOutsideOpenMenu, \{ passive: false \}\)/);
+  assert.match(navigation, /document\.addEventListener\("touchmove", preventPageScrollOutsideOpenMenu, \{ passive: false \}\)/);
+  assert.match(navigation, /if \(!openMenu \|\| openMenu\.contains\(event\.target\)\) return;/);
+  assert.match(navigation, /siteHeader\?\.classList\.toggle\("quick-nav-open", expanded\)/);
   assert.match(app, /link\.style\.display = isLoggedIn \|\| isDesktopPrimaryLink \? "" : "none";/);
-  assert.match(navigation, /setNavigationLoading\(false, target\);\s*getPageMain\(\)\?\.setAttribute\("aria-busy", "true"\);/);
-  assert.match(navigation, /if \(sequence === navigationSequence\) \{\s*const quickNav = document\.querySelector\("\.quick-nav"\);\s*if \(quickNav\) positionCurrentActiveIndicator\(quickNav\);\s*getPageMain\(\)\?\.removeAttribute\("aria-busy"\);\s*setNavigationLoading\(false, target\);/);
+  assert.match(navigation, /const timeout = window\.setTimeout\(\(\) => controller\.abort\(\), 20000\)/);
+  assert.match(navigation, /You're offline\. Reconnect to open this page\./);
+  assert.match(navigation, /window\.addEventListener\("offline"/);
+  assert.match(navigation, /if \(sequence === navigationSequence\) \{\s*const quickNav = document\.querySelector\("\.quick-nav"\);\s*if \(quickNav\) positionCurrentActiveIndicator\(quickNav\);\s*getPageMain\(\)\?\.removeAttribute\("aria-busy"\);/);
   assert.match(navigation, /if \(initialized\) window\.scrollTo\(0, 0\);/);
-  assert.match(navigation, /pageSkeleton\?\.hide\(\)/);
+  assert.doesNotMatch(navigation, /pageNavigating|setNavigationLoading/);
+  assert.doesNotMatch(navigation, /pageSkeleton\?\.show\(/);
+  assert.doesNotMatch(navigation, /pageSkeleton\?\.hide\(\)/);
+  assert.match(navigation, /<svg class="brand-mark" width="38" height="38"/);
+  assert.doesNotMatch(styles, /body\[data-page-navigating="true"\]/);
   assert.match(styles, /\.page-skeleton\[data-visible="false"\]/);
   assert.match(styles, /page-skeleton-shimmer/);
   assert.match(styles, /\.page-skeleton__metrics,\s*\.page-skeleton__saved/);
@@ -965,4 +1221,58 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
     const html = fs.readFileSync(path.join(root, page), "utf8");
     assert.doesNotMatch(html, /class="policy-back"|signup\.html#new-request/);
   }
+});
+
+test("dashboard appears once in primary navigation and settings stays in the menu", () => {
+  const root = path.join(__dirname, "..");
+  const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  const primaryNavigation = navigation.match(/<nav class="quick-nav__links" aria-label="Primary navigation">([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(primaryNavigation, "the primary navigation should be present");
+  assert.equal([...primaryNavigation.matchAll(/href="dashboard\.html"/g)].length, 1);
+  assert.doesNotMatch(primaryNavigation, /href="settings\.html"/);
+  assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-account"[\s\S]*?href="settings\.html" data-auth="settings" hidden/);
+
+  const pages = fs.readdirSync(root).filter((file) => file.endsWith(".html") && file !== "hydev.html");
+  for (const page of pages) {
+    const html = fs.readFileSync(path.join(root, page), "utf8");
+    const navActions = html.match(/<div class="nav-actions">([\s\S]*?)<\/div>/)?.[1] || "";
+    assert.doesNotMatch(navActions, /href="dashboard\.html"/, `${page} should not duplicate Dashboard in the header actions`);
+  }
+});
+
+test("invitation callbacks show verified account setup and use the invited request metadata", () => {
+  const root = path.join(__dirname, "..");
+  const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
+  const invitePage = fs.readFileSync(path.join(root, "complete-profile.html"), "utf8");
+  const authForms = app.match(/function attachAuthForms\(\) \{[\s\S]*?\n\}/)?.[0];
+  const inviteSetup = authForms?.match(/if \(completeInvitationForm\) \{[\s\S]*?\n  \}/)?.[0];
+
+  assert.match(navigation, /authType === "invite"\s*\?\s*`\/complete-profile\.html/);
+  assert.match(app, /if \(pageAtStart === "complete-profile\.html"\) showInvitationAccountStatus\(session\)/);
+  assert.match(app, /session\.user\.user_metadata\?\.access_request_id/);
+  assert.match(app, /Invitation verified for \$\{email\}/);
+  assert.match(invitePage, /id="complete-invitation-account"[^>]*hidden/);
+  assert.match(invitePage, /id="complete-invitation-form"/);
+  assert.ok(inviteSetup);
+  assert.doesNotMatch(inviteSetup, /submit\.disabled\s*=\s*true/);
+});
+
+test("backend and connectivity errors are translated into clear user-facing guidance", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "js", "script.js"), "utf8");
+  const helper = app.match(/function getUserFacingError\(error, fallback\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(helper, "the app should centralize user-facing error messages");
+  const context = { navigator: { onLine: true }, TypeError };
+  vm.runInNewContext(`${helper}; this.getUserFacingError = getUserFacingError;`, context);
+
+  const schemaError = Object.assign(new Error("column profile_skills.custom_skill does not exist"), { code: "42703" });
+  const message = context.getUserFacingError(schemaError, "Try again.");
+  assert.equal(message, "This feature is temporarily unavailable while Skillex updates its data setup. Please try again later.");
+  assert.doesNotMatch(message, /profile_skills|custom_skill|42703/);
+
+  context.navigator.onLine = false;
+  assert.equal(
+    context.getUserFacingError(new Error("Failed to fetch"), "Try again."),
+    "You're offline. Reconnect and try again."
+  );
 });

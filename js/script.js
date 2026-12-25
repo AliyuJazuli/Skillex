@@ -74,6 +74,57 @@ function showBackendStatus(message) {
   status.textContent = message;
 }
 
+function getUserFacingError(error, fallback) {
+  const message = String(error?.message || "").toLowerCase();
+  const code = String(error?.code || "");
+  const status = Number(error?.status || error?.statusCode) || 0;
+  const networkFailure = error instanceof TypeError
+    || /failed to fetch|networkerror|network request failed|load failed/i.test(message);
+  const safeMessagePatterns = [
+    /^choose a password/,
+    /^the new passwords do not match/,
+    /^open the latest .* link first/,
+    /^open the latest password-reset email link first/,
+    /^this invitation link is missing its access request/,
+    /^log in again before/,
+    /^enter your current password/,
+    /^enter your name and a valid email/,
+    /^the backup contains invalid/,
+    /^this custom skill/,
+    /^in-site messaging is not set up yet/,
+    /^write a message before sending it/,
+    /^messages must be 2,000 characters or fewer/
+  ];
+
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "You're offline. Reconnect and try again.";
+  }
+  if (/email link is invalid|invite.*expired|expired.*invite|otp_expired|token.*expired/i.test(message)) {
+    return "This invitation link has expired or is no longer valid. Ask the Skillex team for a new invitation.";
+  }
+  if (/already.*(registered|used)|user already registered/i.test(message)) {
+    return "This invitation has already been used. Log in to your Skillex account instead.";
+  }
+  if (/invalid login credentials|invalid email or password/i.test(message)) {
+    return "The email or password is incorrect. Check your details and try again.";
+  }
+  if (networkFailure) return "We couldn't reach Skillex. Check your connection and try again.";
+  if (status === 401 || /session.*expired|invalid jwt/i.test(message)) {
+    return "Your session has expired. Log in again and try once more.";
+  }
+  if (status === 403) return "You don't have permission to complete this action.";
+  if (status === 429) return "There have been too many attempts. Wait a moment and try again.";
+  if (status >= 500) return "Skillex is temporarily unavailable. Please try again in a moment.";
+  if (code === "42703" || code === "PGRST204") {
+    return "This feature is temporarily unavailable while Skillex updates its data setup. Please try again later.";
+  }
+  if (code === "23505" || /duplicate key|already exists/i.test(message)) {
+    return "This information already exists. Refresh the page and try again.";
+  }
+  if (safeMessagePatterns.some((pattern) => pattern.test(message))) return error.message;
+  return fallback;
+}
+
 function showToast(message, type = "info", duration = 5200) {
   let toast = document.querySelector(".app-toast");
   if (!toast) {
@@ -123,7 +174,7 @@ function savePendingToast(message, type) {
 
 function reportBackendError(error, operation) {
   console.error(`Skillex ${operation} failed:`, error);
-  showBackendStatus(`We couldn't ${operation}. ${error.message || "Please try again."}`);
+  showBackendStatus(getUserFacingError(error, `We couldn't ${operation}. Please try again.`));
 }
 
 function persistForCurrentUser(task, operation) {
@@ -2015,29 +2066,123 @@ function createCourse(id, title, category, level, description, outcome) {
 // each skill its own vocabulary, method, practice, and final deliverable rather
 // than sending learners to another platform.
 const skillTeachingGuides = {
-  "HTML & CSS": { core: "semantic structure, layout, and responsive styling", do: "build one section of a responsive student portfolio", check: "Does every image have useful alternative text and does the layout still work at 360px?", project: "a responsive portfolio landing page" },
-  "HTML": { core: "semantic structure, meaningful elements, and accessible content", do: "write a small HTML page using a heading, paragraph, list, link, and image", check: "Can you point to the opening tag, content, and closing tag for each element?", project: "a multi-section HTML profile page" },
-  "CSS": { core: "selectors, layout, responsive rules, and visual hierarchy", do: "style a small card and change one property at a time", check: "Does the page remain readable, usable, and balanced on a narrow screen?", project: "a responsive student dashboard interface" },
-  "JavaScript": { core: "values, functions, events, and the DOM", do: "write one small function, connect it to a button, and inspect the result", check: "Can you explain what changes when the user clicks and where the data is stored?", project: "an interactive study tracker" },
-  "Python": { core: "variables, control flow, functions, and data collections", do: "solve a small input-to-output problem before looking at a solution", check: "Can you trace the value of each variable line by line?", project: "a command-line study planner" },
-  "UI/UX Design": { core: "user needs, flows, hierarchy, and usability", do: "sketch a low-fidelity screen for one real student task", check: "Can a first-time user identify the main action in five seconds?", project: "a tested mobile-app onboarding flow" },
-  "Graphic Design": { core: "contrast, hierarchy, alignment, and visual consistency", do: "create three layout variations using the same words and assets", check: "Can a viewer find the headline, key message, and action in that order?", project: "a small campus-event brand kit" },
-  "Photography": { core: "light, exposure, composition, and visual storytelling", do: "photograph one subject from three angles and compare the strongest frame", check: "Is the subject clear, the background helpful, and the exposure intentional?", project: "a five-image photo story" },
-  "AI Automation": { core: "mapping repetitive work, input-output rules, and human review", do: "draw a simple workflow with trigger, action, and review step", check: "What can go wrong and where does a human approve the output?", project: "a safe student-workflow automation plan" },
-  "AI Prompt Engineering": { core: "clear instructions, context, constraints, and evaluation", do: "rewrite a vague prompt with a role, goal, context, format, and quality check", check: "Could another person reproduce a useful answer from your prompt?", project: "a tested prompt library for study tasks" },
-  "Mathematics": { core: "definitions, worked examples, patterns, and checking", do: "solve one problem on paper, writing a reason beside each transformation", check: "Can you substitute your answer back into the original problem?", project: "a step-by-step problem-solving guide" },
-  "Public Speaking": { core: "purpose, audience, structure, delivery, and rehearsal", do: "record a one-minute talk using hook, point, example, and close", check: "Can a listener state your single main message after hearing it once?", project: "a timed five-minute persuasive talk" },
-  "Video Editing": { core: "story, selection, pacing, audio, and export", do: "make a 20-second sequence with a clear beginning, middle, and end", check: "Does every cut help the viewer understand or feel something?", project: "a one-minute student story" },
-  "Kotlin": { core: "types, functions, null safety, and object-oriented design", do: "write a tiny function, call it with two inputs, and predict the output", check: "What type does each expression produce and where can null appear?", project: "a Kotlin console study helper" },
-  "Mobile App Development": { core: "user flows, screens, state, and accessible interaction", do: "map one task from opening the app to a successful outcome", check: "Can the task be completed with a clear label, feedback, and recovery path?", project: "a clickable student-service app prototype" },
-  "Entrepreneurship": { core: "customer problems, value propositions, experiments, and simple economics", do: "interview one potential user without pitching your solution first", check: "What evidence shows the problem is important enough to solve?", project: "a one-page student venture experiment" },
-  "Communication Skills": { core: "audience, purpose, structure, listening, and clear action", do: "rewrite one long message so the purpose and requested action appear first", check: "Can the receiver repeat the next step without asking a question?", project: "a professional message and short briefing" }
+  "HTML & CSS": { core: "semantic structure, layout, and responsive styling", tools: "VS Code with Live Server, or CodePen in a browser", do: "build one section of a responsive student portfolio", check: "Does every image have useful alternative text and does the layout still work at 360px?", project: "a responsive portfolio landing page", output: "the source files and screenshots at mobile and desktop widths" },
+  "HTML": { core: "semantic structure, meaningful elements, and accessible content", tools: "VS Code with a local preview, or CodePen", do: "write a small HTML page using a heading, paragraph, list, link, and image", check: "Can you point to the opening tag, content, and closing tag for each element?", project: "a multi-section HTML profile page", output: "the HTML file and a browser screenshot" },
+  "CSS": { core: "selectors, layout, responsive rules, and visual hierarchy", tools: "VS Code or CodePen plus browser DevTools", do: "style a small card and change one property at a time", check: "Does the page remain readable, usable, and balanced on a narrow screen?", project: "a responsive student dashboard interface", output: "the stylesheet and screenshots at 375px and desktop widths" },
+  "JavaScript": { core: "values, functions, events, and the DOM", tools: "VS Code or CodePen plus the browser console", do: "write one small function, connect it to a button, and inspect the result", check: "Can you explain what changes when the user clicks and where the data is stored?", project: "an interactive study tracker", output: "the runnable source and a screenshot showing the interaction" },
+  "Python": { core: "variables, control flow, functions, and data collections", tools: "Replit or VS Code with Python; run the script in its terminal", do: "solve a small input-to-output problem before looking at a solution", check: "Can you trace the value of each variable line by line?", project: "a command-line study planner", output: "the Python file, sample run, and short run instructions" },
+  "UI/UX Design": { core: "user needs, flows, hierarchy, and usability", tools: "Figma starter plan or the free Penpot browser app", do: "sketch a low-fidelity screen for one real student task", check: "Can a first-time user identify the main action in five seconds?", project: "a tested mobile-app onboarding flow", output: "a shareable prototype link or screenshots with one round of test notes" },
+  "Graphic Design": { core: "contrast, hierarchy, alignment, and visual consistency", tools: "Canva free plan or Figma", do: "create three layout variations using the same words and assets", check: "Can a viewer find the headline, key message, and action in that order?", project: "a small campus-event brand kit", output: "an exported PNG plus an editable design file" },
+  "Photography": { core: "light, exposure, composition, and visual storytelling", tools: "a phone camera and Snapseed or Lightroom mobile", do: "photograph one subject from three angles and compare the strongest frame", check: "Is the subject clear, the background helpful, and the exposure intentional?", project: "a five-image photo story", output: "the original and edited images with a short note on each choice" },
+  "AI Automation": { core: "mapping repetitive work, input-output rules, and human review", tools: "n8n, Make's free plan, or a spreadsheet prototype; use synthetic data only", do: "map a recurring task as a trigger, action, and human review step before building a small safe prototype", check: "What can go wrong and where does a human approve the output?", project: "a safe student-workflow automation plan", output: "a workflow diagram, test cases, and a note naming the human approval step" },
+  "AI Prompt Engineering": { core: "clear instructions, context, constraints, and evaluation", tools: "any free AI assistant such as ChatGPT, Gemini, or Claude; use non-sensitive sample text", do: "compare the vague prompt Help me study with a revision that names the topic, learner level, output format, constraints, and a way to verify the answer", check: "Could another person reproduce a useful answer from your prompt?", project: "a tested prompt library for study tasks", output: "three prompts with sample inputs, outputs, and a brief quality check" },
+  "Mathematics": { core: "definitions, worked examples, patterns, and checking", tools: "Desmos or GeoGebra plus paper or a spreadsheet", do: "solve one realistic problem on paper, write a reason beside each step, and verify the result in a graph or calculator", check: "Can you substitute your answer back into the original problem?", project: "a step-by-step problem-solving guide", output: "a worked solution with a verification step and plain-language explanation" },
+  "Public Speaking": { core: "purpose, audience, structure, delivery, and rehearsal", tools: "a phone voice recorder, timer, and notes or Google Slides", do: "record a one-minute talk using a hook, one point, one example, and a close; listen back and mark one improvement", check: "Can a listener state your single main message after hearing it once?", project: "a timed five-minute persuasive talk", output: "a timed recording or live delivery plus one peer feedback note" },
+  "Video Editing": { core: "story, selection, pacing, audio, and export", tools: "Clipchamp, CapCut, or DaVinci Resolve; free alternatives are fine", do: "import your own or openly licensed clips and make a 20-second sequence with a clear beginning, middle, and end", check: "Does every cut help the viewer understand or feel something?", project: "a one-minute student story", output: "an exported video and a note describing one edit made after review" },
+  "Kotlin": { core: "types, functions, null safety, and object-oriented design", tools: "Kotlin Playground in a browser, or IntelliJ IDEA / Android Studio", do: "write a small function, run it with two inputs, and compare the actual output with your prediction", check: "What type does each expression produce and where can null appear?", project: "a Kotlin console study helper", output: "the runnable Kotlin source and two sample runs" },
+  "Mobile App Development": { core: "user flows, screens, state, and accessible interaction", tools: "Figma starter plan or the free Penpot browser app with phone preview", do: "map one student task from opening the app to success, then prototype the screens and recovery path", check: "Can the task be completed with a clear label, feedback, and recovery path?", project: "a clickable student-service app prototype", output: "a clickable prototype and notes from one first-time user test" },
+  "Entrepreneurship": { core: "customer problems, value propositions, experiments, and simple economics", tools: "paper or Google Docs/Forms; interview people with consent and collect no sensitive details", do: "ask three potential users open questions about a real problem before describing your idea", check: "What evidence shows the problem is important enough to solve?", project: "a one-page student venture experiment", output: "an anonymized problem summary, testable offer, and measurable success criterion" },
+  "Communication Skills": { core: "audience, purpose, structure, listening, and clear action", tools: "Docs or Notes, a phone recorder, and a peer for feedback", do: "rewrite a real low-stakes message so its purpose and requested action appear first, then ask a reader to state the next step", check: "Can the receiver repeat the next step without asking a question?", project: "a professional message and short briefing", output: "the before-and-after message and one piece of feedback" }
+};
+
+const coursePracticeActivities = {
+  Mathematics: [
+    "Choose a real weekly budget question, list the known values and unknown, then write an equation before solving.",
+    "Open Desmos or GeoGebra, graph y = 2x + 3, change the slope, and explain what changed in one sentence.",
+    "Solve a two-step equation on paper, substitute your answer into the original, and correct any mismatch.",
+    "Compare two grocery or phone-plan prices in a spreadsheet using unit price and percentage discount.",
+    "Create a one-page worked example for a classmate, showing each transformation and a final check.",
+    "Explain one solution aloud or in a short screen recording; ask someone to identify the step that was clearest."
+  ],
+  "Public Speaking": [
+    "Use a phone timer and recorder to deliver a 60-second introduction; listen once and note where your main point appears.",
+    "Draft a short talk outline in Notes or Docs with a hook, one claim, one example, and a clear close.",
+    "Mark pauses and emphasis in your script, then rehearse once without reading full sentences.",
+    "Record the same opening twice at different pace; compare which version is easiest to follow.",
+    "Make three simple Canva or Google Slides visuals that support, rather than repeat, your main point.",
+    "Deliver a timed five-minute talk to a peer and ask them to repeat your main message and one suggested improvement."
+  ],
+  "Video Editing": [
+    "Collect 6 to 10 short clips you recorded yourself or have permission to use, then sort them into a project folder.",
+    "Import the clips into Clipchamp, CapCut, or DaVinci Resolve; trim dead time and place the strongest opening shot first.",
+    "Build a 20-second sequence with a beginning, middle, and end; remove any cut that does not help the story.",
+    "Add readable captions and balance voice against music; preview on a phone-sized screen with sound off.",
+    "Edit a one-minute story about a simple campus routine using a shot list and consistent pacing.",
+    "Export the final video, watch it from start to finish, and make one revision based on a specific issue you noticed."
+  ],
+  HTML: [
+    "Open CodePen, Replit, or a local index.html file and add a page title, main heading, and short introduction.",
+    "Build an event page with header, main, section, and footer landmarks; preview it in a browser.",
+    "Add a real list, a descriptive link, and an image with useful alt text; navigate the page with the keyboard.",
+    "Create a contact form with visible labels and appropriate input types, then test each field in the browser.",
+    "Turn the earlier pieces into a multi-section profile page with clear headings and one useful call to action.",
+    "Run the page through the browser accessibility tree or an accessibility checker, fix one issue, and save a screenshot."
+  ],
+  CSS: [
+    "Open a starter page in CodePen or DevTools and change one color, spacing, and type rule; note each effect.",
+    "Style a profile card with a consistent spacing scale, readable type, and a visible focus state.",
+    "Build the same three-card layout once with Flexbox and once with Grid, then compare the source and result.",
+    "Add a 375px breakpoint, resize the browser to 375px and 768px, and fix any overflow you find.",
+    "Check text and button contrast with a browser contrast checker, then adjust the weakest pair.",
+    "Finish a responsive student dashboard panel and capture screenshots at phone and desktop widths."
+  ],
+  Kotlin: [
+    "Open Kotlin Playground, run a program that prints a study goal, and change the text before running again.",
+    "Create typed variables for a course and remaining tasks, then write a function that formats a progress message.",
+    "Use a list of three tasks and a loop to print numbered output; add a condition for completed tasks.",
+    "Make a nullable note value, handle the null case safely, and run both null and non-null examples.",
+    "Build a console study helper that adds a task and prints the remaining task list.",
+    "Run the helper with an empty list and a populated list, fix one edge case, and save both sample outputs."
+  ],
+  "Mobile App Development": [
+    "Write one student problem and one user goal in a Figma or Penpot file before drawing any screens.",
+    "Map the screens and arrows needed to complete one task, including a clear success and back path.",
+    "Design three phone-sized wireframes with readable labels, one primary action, and a useful empty state.",
+    "Connect the screens into a clickable prototype and ask a first-time user to complete the task without coaching.",
+    "Use the prototype's phone preview, check touch-target spacing, and revise the most confusing screen.",
+    "Share the final prototype with a short task description and record what changed after the usability test."
+  ],
+  Entrepreneurship: [
+    "List three recurring student frustrations and choose one you can investigate without collecting private information.",
+    "Ask three potential users open questions about the problem; record anonymized patterns, not names or sensitive details.",
+    "Group interview notes into repeated needs and surprises, then write the problem in one evidence-based sentence.",
+    "Draft a simple value proposition and estimate one cost and one possible revenue or sustainability assumption.",
+    "Create a no-payment concept page in Docs or Canva and ask users what they understand before explaining it.",
+    "Write a one-page experiment with a hypothesis, a safe test, a measurable success threshold, and a next decision."
+  ],
+  "Communication Skills": [
+    "Choose a low-stakes message, remove personal details, and rewrite its purpose as the first sentence.",
+    "Draft a short request that names the context, action needed, deadline, and a polite way to ask questions.",
+    "Role-play a two-minute conversation: listen without interrupting, paraphrase the other person's point, then confirm it.",
+    "Record a one-minute status update, listen back, and remove one unclear sentence or repeated phrase.",
+    "Give a peer one specific, respectful observation and one actionable suggestion; ask for the same in return.",
+    "Deliver a two-minute briefing and ask the listener to repeat the next step to confirm shared understanding."
+  ]
 };
 
 function enrichLesson(skill, lesson, index, allLessons) {
-  const guide = skillTeachingGuides[skill.title] || { core: "foundations, deliberate practice, feedback, and reflection", do: "complete one small practice task", check: "Can you explain your result clearly?", project: `a practical ${skill.title} project` };
+  const guide = skillTeachingGuides[skill.title] || {
+    core: "foundations, deliberate practice, feedback, and reflection",
+    tools: "a browser-based editor or free tool for this skill",
+    do: "complete one small practice task",
+    check: "Can you explain your result clearly?",
+    project: `a practical ${skill.title} project`,
+    output: "a saved project file or screenshot"
+  };
   const title = lesson.title || lesson;
   const nextTitle = allLessons[index + 1]?.title || allLessons[index + 1] || "";
+  const lessonPractice = coursePracticeActivities[skill.title]?.[index];
+  const genericMiniProject = lesson.miniProject?.startsWith(`Create a small ${skill.title} project that solves a real student problem`);
+  const practicePrompt = lessonPractice
+    ? `Open ${guide.tools}. ${lessonPractice}`
+    : lesson.interactive
+      ? `${lesson.interactive} Use ${guide.tools}.`
+      : `Open ${guide.tools}. ${guide.do}`;
+  const miniProject = genericMiniProject
+    ? `Use ${guide.tools} to build ${guide.project}, applying the "${title}" lesson. Check your result: ${guide.check} Save or share: ${guide.output}.`
+    : lesson.miniProject
+      ? `${lesson.miniProject} Tools: ${guide.tools}. Finish by saving ${guide.output}.`
+      : `Use ${guide.tools} to build ${guide.project}. Check your result: ${guide.check} Save or share: ${guide.output}.`;
   const browserCode = skill.id === "html-css" ? `<!doctype html>\n<html><head><style>body{font-family:system-ui;padding:24px}.card{max-width:360px;padding:20px;border-radius:16px;background:#ede9fe;color:#312e81}button{padding:10px 14px;border:0;border-radius:8px;background:#6d28d9;color:#fff}</style></head><body><main class="card"><h1>${title}</h1><p>Change this text, colour, or spacing, then press Run.</p><button>Practise</button></main></body></html>` : skill.id === "javascript" ? `<!doctype html>\n<html><body style="font-family:system-ui;padding:24px"><h1 id="count">0</h1><button id="add">Add one</button><script>let count=0;document.querySelector('#add').addEventListener('click',()=>{count+=1;document.querySelector('#count').textContent=count;});</script></body></html>` : "";
   const syntax = skill.id === "python" ? `# ${title}\nname = "Ada"\nprint(f"Hello, {name}")` : skill.id === "kotlin" ? `// ${title}\nfun greet(name: String): String {\n  return "Hello, $name"\n}\nprintln(greet("Ada"))` : "";
   return {
@@ -2052,13 +2197,19 @@ function enrichLesson(skill, lesson, index, allLessons) {
     code: lesson.code || browserCode,
     explanation: lesson.explanation || `Work in three passes. Pass 1: identify the outcome and the key idea. Pass 2: follow the example and name each choice you make. Pass 3: change one part and explain how the result changes. This method makes learning active instead of passive.`,
     examples: lesson.examples || `Guided example: ${guide.do}. Keep the first version simple. Then create a second version that improves one choice—clarity, structure, contrast, correctness, or pacing.`,
-    steps: lesson.steps || [`State the outcome of ${title} in your own words.`, guide.do, `Use this self-check: ${guide.check}`, "Make one improvement and record what changed."],
-    interactive: lesson.interactive || `Try it now: ${guide.do}. When you finish, answer this self-check: ${guide.check}`,
+    steps: lesson.steps || (lessonPractice
+      ? [`Open ${guide.tools}.`, lessonPractice, `Use this self-check: ${guide.check}`]
+      : [`State the outcome of ${title} in your own words.`, guide.do, `Use this self-check: ${guide.check}`, "Make one improvement and record what changed."]),
+    interactive: `${practicePrompt} Check: ${guide.check} Save: ${guide.output}.`,
     commonMistakes: lesson.commonMistakes?.length ? lesson.commonMistakes : ["Trying to make the first attempt perfect", "Changing several things before checking the result", "Skipping the self-check or feedback step"],
     memoryAid: lesson.memoryAid || "Learn it, do it, check it, improve it.",
-    exercises: lesson.exercises?.length ? lesson.exercises : [`Explain ${title} in two plain sentences.`, guide.do, `Review your work: ${guide.check}`],
+    exercises: lessonPractice
+      ? [`Repeat the task with a different example or constraint.`, `Review your result: ${guide.check}`, `Save your evidence: ${guide.output}`]
+      : lesson.exercises?.length
+        ? lesson.exercises
+        : [`Explain ${title} in two plain sentences.`, guide.do, `Review your work: ${guide.check}`],
     quiz: lesson.quiz || { q: `What is the most effective next step after a first attempt at ${title}?`, options: ["Check the result and improve one specific thing", "Start a different topic immediately", "Memorize without practising", "Ignore feedback"], answer: 0 },
-    miniProject: lesson.miniProject || `Apply this lesson to ${guide.project}. Save a first draft, make one improvement after feedback, and write down what changed.`,
+    miniProject,
     summary: lesson.summary || `${title} becomes easier when you practise one focused action, inspect the result, and improve deliberately.`,
     revision: lesson.revision || `Key idea: ${guide.core}. Before moving on, complete this check: ${guide.check}`,
     nextLesson: lesson.nextLesson || nextTitle
@@ -2635,10 +2786,41 @@ function updateSwapRequestBadge(requests) {
   else swapLink.removeAttribute("aria-label");
 }
 
+function updateMessageUnreadBadge(count) {
+  const unreadCount = Math.max(0, Number(count) || 0);
+  window.__SKILLEX_UNREAD_MESSAGE_COUNT = unreadCount;
+  document.querySelectorAll("[data-message-count]").forEach((badge) => {
+    badge.hidden = unreadCount === 0;
+    badge.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
+    const link = badge.closest("a");
+    if (link) {
+      if (unreadCount) link.setAttribute("aria-label", `Messages, ${unreadCount} unread`);
+      else link.removeAttribute("aria-label");
+    }
+  });
+  const total = document.getElementById("messages-unread-total");
+  if (total) {
+    total.hidden = unreadCount === 0;
+    total.textContent = unreadCount ? `${unreadCount} unread` : "";
+  }
+}
+
+async function refreshUnreadMessageCount() {
+  const user = getCurrentUser();
+  if (!user?.id || !backend?.isConfigured) {
+    updateMessageUnreadBadge(0);
+    return 0;
+  }
+  const count = await backend.loadUnreadMessageCount(user.id);
+  updateMessageUnreadBadge(count);
+  return count;
+}
+
 function getSwapRequestSnapshot(requests) {
   return Object.fromEntries(requests.map((request) => [request.id, {
     status: request.status,
     receiverId: request.receiverId,
+    requesterId: request.requesterId,
     peerName: request.peerName
   }]));
 }
@@ -2666,20 +2848,23 @@ async function refreshSwapNotifications() {
 
       const storageKey = `${STORAGE_KEYS.swapNotifications}:${user.id}`;
       const previous = readStorage(storageKey, null);
-      if (previous) {
-        requests.forEach((request) => {
-          const prior = previous[request.id];
-          if (!prior && request.receiverId === user.id && request.status === "requested") {
-            showToast(`New skill exchange request from ${request.peerName}.`, "info", 7000);
-          } else if (prior && prior.status !== request.status) {
-            const status = request.status === "accepted" ? "accepted"
-              : request.status === "declined" ? "declined"
-                : request.status === "completed" ? "marked complete" : "updated";
-            showToast(`Your exchange request with ${request.peerName} was ${status}.`, "info", 7000);
+      for (const request of requests) {
+        const prior = previous?.[request.id];
+        if (request.requesterId === user.id && request.acceptedAt
+          && ["accepted", "completed", "cancelled"].includes(request.status) && !request.acceptanceSeenAt) {
+          if (await backend.markSwapAcceptanceSeen(request.id, user.id)) {
+            showToast(`Your exchange request with ${request.peerName} was accepted. Open Menu → Messages to continue.`, "success", 9000);
           }
-        });
+        } else if (previous && !prior && request.receiverId === user.id && request.status === "requested") {
+          showToast(`New skill exchange request from ${request.peerName}.`, "info", 7000);
+        } else if (previous && prior && prior.status !== request.status && request.status !== "accepted") {
+          const status = request.status === "declined" ? "declined"
+            : request.status === "completed" ? "marked complete" : "updated";
+          showToast(`Your exchange request with ${request.peerName} was ${status}.`, "info", 7000);
+        }
       }
       saveSwapNotificationSnapshot(requests, user.id);
+      await refreshUnreadMessageCount();
     } catch (error) {
       reportBackendError(error, "check exchange request notifications");
     }
@@ -2703,6 +2888,10 @@ function initializeSwapNotifications(enabled = true) {
       document.removeEventListener("visibilitychange", window.__SKILLEX_SWAP_VISIBILITY_HANDLER);
       window.__SKILLEX_SWAP_VISIBILITY_HANDLER = null;
     }
+    if (user?.id) refreshUnreadMessageCount().catch((error) => {
+      reportBackendError(error, "check unread messages");
+    });
+    else updateMessageUnreadBadge(0);
     return;
   }
   const cachedRequests = readStorage(STORAGE_KEYS.swapRequests, []);
@@ -2844,6 +3033,7 @@ function updateAuthLinks() {
   memberOnlyElements.forEach((element) => {
     element.hidden = !isLoggedIn;
   });
+  updateMessageUnreadBadge(window.__SKILLEX_UNREAD_MESSAGE_COUNT || 0);
 
   updateAccessRequestNavigation(accessRequest);
   // Update breadcrumb if it exists
@@ -2961,7 +3151,7 @@ if (navToggle && navLinks) {
 function ensureProtectedAccess() {
   const route = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
   const page = route.pathname.split("/").pop() || window.location.pathname.split("/").pop();
-  const protectedPages = ["dashboard.html", "profile.html", "saved-skills.html"];
+  const protectedPages = ["dashboard.html", "profile.html", "saved-skills.html", "messages.html"];
   if (protectedPages.includes(page) && !getCurrentUser()) {
     requireMemberSignIn(page.replace(".html", ""), getCurrentRoutePath(), "replace");
     return false;
@@ -2984,6 +3174,7 @@ function showLoginRequirementNotice() {
     dashboard: "your dashboard",
     profile: "your profile",
     "saved-skills": "your saved skills",
+    messages: "your messages",
     "save-skill": "save skills",
     "peer-matches": "peer matches",
     "skill-progress": "save your learning progress"
@@ -3003,6 +3194,7 @@ function getPostLoginDestination() {
     "browse.html",
     "communities.html",
     "dashboard.html",
+    "messages.html",
     "profile.html",
     "saved-skills.html",
     "skill.html",
@@ -3533,6 +3725,22 @@ async function handleLoginSubmit(event) {
   const password = formData.get("password")?.toString() || "";
   const status = document.getElementById("login-status");
   const submit = form.querySelector('button[type="submit"]');
+  if (!form.checkValidity()) {
+    const credentialInputs = [...form.querySelectorAll('input[name="email"], input[name="password"]')];
+    const invalidInputs = credentialInputs.filter((input) => !input.validity.valid);
+    setLoginCredentialInvalidState(form, false);
+    invalidInputs.forEach((input) => input.setAttribute("aria-invalid", "true"));
+    form.classList.remove("is-invalid");
+    void form.offsetWidth;
+    form.classList.add("is-invalid");
+    const messages = invalidInputs.map((input) => {
+      if (input.name === "email" && input.validity.typeMismatch) return "Enter a valid email address.";
+      return `Enter your ${input.name}.`;
+    });
+    if (status) status.textContent = messages.join(" ");
+    return;
+  }
+  setLoginCredentialInvalidState(form, false);
   if (submit) submit.disabled = true;
   try {
     const result = await backend.signIn(email, password);
@@ -3542,12 +3750,44 @@ async function handleLoginSubmit(event) {
     savePendingToast("Welcome back. You are now signed in.", "success");
     navigateTo(getPostLoginDestination());
   } catch (error) {
-    const message = error?.message || "Unable to log in. Please check your details and try again.";
+    const message = getUserFacingError(error, "Unable to log in. Please check your details and try again.");
     if (status) status.textContent = message;
+    if (/invalid login credentials|invalid email or password/i.test(error?.message || "")) {
+      setLoginCredentialInvalidState(form, true);
+    }
     showToast(message, "error");
   } finally {
     if (submit) submit.disabled = false;
   }
+}
+
+function setLoginCredentialInvalidState(form, invalid) {
+  form.querySelectorAll('input[name="email"], input[name="password"]').forEach((input) => {
+    if (invalid) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  });
+  form.classList.remove("is-invalid");
+  if (invalid) {
+    void form.offsetWidth;
+    form.classList.add("is-invalid");
+  }
+}
+
+function attachPasswordVisibility() {
+  document.querySelectorAll("[data-password-visibility]").forEach((toggle) => {
+    if (toggle.dataset.passwordVisibilityBound === "true") return;
+    const input = document.getElementById(toggle.getAttribute("aria-controls") || "");
+    if (!input || input.type !== "password") return;
+
+    toggle.dataset.passwordVisibilityBound = "true";
+    toggle.addEventListener("click", () => {
+      const shouldShow = input.type === "password";
+      input.type = shouldShow ? "text" : "password";
+      toggle.textContent = shouldShow ? "Hide" : "Show";
+      toggle.setAttribute("aria-label", `${shouldShow ? "Hide" : "Show"} password`);
+      toggle.setAttribute("aria-pressed", String(shouldShow));
+    });
+  });
 }
 
 function getConfirmedPassword(formData) {
@@ -3577,7 +3817,7 @@ async function handleForgotPasswordSubmit(event) {
     showToast(message, "success", 7000);
     form.reset();
   } catch (error) {
-    const message = error?.message || "We couldn't send a reset link. Please try again.";
+    const message = getUserFacingError(error, "We couldn't send a reset link. Please try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -3599,7 +3839,7 @@ async function handleResetPasswordSubmit(event) {
     savePendingToast("Your password has been updated.", "success");
     navigateTo("dashboard.html");
   } catch (error) {
-    const message = error?.message || "We couldn't update your password. Request a new reset link and try again.";
+    const message = getUserFacingError(error, "We couldn't update your password. Request a new reset link and try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -3630,7 +3870,8 @@ async function handleInvitationCompleteSubmit(event) {
     const name = formData.get("name")?.toString().trim() || "";
     const password = getConfirmedPassword(formData);
     const routeUrl = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
-    const requestId = new URLSearchParams(routeUrl.search).get("requestId");
+    const requestId = new URLSearchParams(routeUrl.search).get("requestId")
+      || session.user.user_metadata?.access_request_id;
     if (!requestId) throw new Error("This invitation link is missing its access request. Open the latest invite email again.");
     if (name) {
       const result = await backend.updateProfile(session.user, {
@@ -3651,7 +3892,7 @@ async function handleInvitationCompleteSubmit(event) {
     savePendingToast("Your Skillex account is ready.", "success");
     navigateTo("dashboard.html");
   } catch (error) {
-    const message = error?.message || "We couldn't complete account setup. Please try the invitation link again.";
+    const message = getUserFacingError(error, "We couldn't complete account setup. Please try the invitation link again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -3678,7 +3919,7 @@ async function handleSettingsPasswordSubmit(event) {
     if (status) status.textContent = "Your password has been changed.";
     showToast("Your password has been changed.", "success");
   } catch (error) {
-    const message = error?.message || "We couldn't change your password. Check your current password and try again.";
+    const message = getUserFacingError(error, "We couldn't change your password. Check your current password and try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -3698,7 +3939,7 @@ async function handleSettingsPasswordReset() {
     if (status) status.textContent = message;
     showToast(message, "success", 7000);
   } catch (error) {
-    const message = error?.message || "We couldn't send a reset link. Please try again.";
+    const message = getUserFacingError(error, "We couldn't send a reset link. Please try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -3751,7 +3992,7 @@ async function handleDeleteAccountSubmit(event) {
     savePendingToast(`Your Skillex account was deleted.${warning}`, result.warnings?.length ? "error" : "success");
     navigateTo("login.html");
   } catch (error) {
-    const message = error?.message || "We couldn't delete your account. Check your password and try again.";
+    const message = getUserFacingError(error, "We couldn't delete your account. Check your password and try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
     if (submit) submit.disabled = false;
@@ -3963,7 +4204,7 @@ async function updateAccessRequestEmail(event) {
     renderAccessRequestStatus(saved, request.token);
     if (status) status.textContent = "Your request email has been updated.";
   } catch (error) {
-    if (status) status.textContent = error.message || "We couldn't update your email. Please try again.";
+    if (status) status.textContent = getUserFacingError(error, "We couldn't update your email. Please try again.");
   } finally {
     if (button) button.disabled = false;
   }
@@ -3985,7 +4226,7 @@ async function refreshAccessRequestStatus(token = accessRequestTokenFromUrl() ||
     renderAccessRequestStatus(result, token);
     if (status) status.textContent = "Your request status is up to date.";
   } catch (error) {
-    if (status) status.textContent = error.message || "We couldn't check your request status. Please try again.";
+    if (status) status.textContent = getUserFacingError(error, "We couldn't check your request status. Please try again.");
   } finally {
     if (button) button.disabled = false;
   }
@@ -4068,7 +4309,7 @@ async function handleAccessRequestSubmit(event) {
     clearFormDraft(form);
     navigateTo(`signup.html#request=${encodeURIComponent(token)}`);
   } catch (error) {
-    const message = error?.message || "Unable to send your access request. Please try again.";
+    const message = getUserFacingError(error, "Unable to send your access request. Please try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -4116,7 +4357,7 @@ async function handleProfileSubmit(event) {
       ? "Profile saved. Confirm your new email address to finish the change."
       : "Your profile has been updated.", "success");
   } catch (error) {
-    const message = error.message || "Unable to update your profile. Please try again.";
+    const message = getUserFacingError(error, "Unable to update your profile. Please try again.");
     if (status) status.textContent = message;
     showToast(message, "error");
   } finally {
@@ -4136,6 +4377,12 @@ function attachAuthForms() {
   const logoutButton = document.getElementById("logout-btn");
 
   loginForm?.addEventListener("submit", handleLoginSubmit);
+  loginForm?.addEventListener("input", (event) => {
+    if (!event.target.matches('input[name="email"], input[name="password"]')) return;
+    setLoginCredentialInvalidState(loginForm, false);
+    const status = document.getElementById("login-status");
+    if (status) status.textContent = "";
+  });
   forgotPasswordForm?.addEventListener("submit", handleForgotPasswordSubmit);
   resetPasswordForm?.addEventListener("submit", handleResetPasswordSubmit);
   completeInvitationForm?.addEventListener("submit", handleInvitationCompleteSubmit);
@@ -4154,15 +4401,13 @@ function attachAuthForms() {
           : `${event.target.value[0].toUpperCase()}${event.target.value.slice(1)} appearance selected.`;
       }
     } catch (error) {
-      showToast(error.message || "Unable to update appearance.", "error");
+      showToast(getUserFacingError(error, "Unable to update appearance."), "error");
     }
   });
   settingsForm?.addEventListener("change", (event) => {
     if (event.target.id === "swap-notifications") {
       localStorage.setItem(STORAGE_KEYS.swapNotificationsEnabled, String(event.target.checked));
-      initializeSwapNotifications(event.target.checked && ["dashboard.html", "swap.html", "settings.html"].includes(
-        window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || ""
-      ));
+      initializeSwapNotifications(event.target.checked);
       showToast(`Exchange notifications ${event.target.checked ? "enabled" : "disabled"}.`, "success");
     } else if (event.target.id === "reduce-motion") {
       localStorage.setItem(STORAGE_KEYS.reduceMotion, String(event.target.checked));
@@ -4206,13 +4451,8 @@ function attachAuthForms() {
   if (completeInvitationForm) {
     const currentUser = getCurrentUser();
     const nameInput = completeInvitationForm.querySelector('input[name="name"]');
-    const submit = completeInvitationForm.querySelector('button[type="submit"]');
-    const status = document.getElementById("complete-invitation-status");
     if (currentUser) {
       if (nameInput) nameInput.value = currentUser.name || "";
-    } else {
-      if (status) status.textContent = "Open this page from a valid Skillex invitation link to continue.";
-      if (submit) submit.disabled = true;
     }
   }
 }
@@ -4360,7 +4600,7 @@ async function importUserData(event) {
     showToast("Your backup has been imported and synced to your account.", "success", 7000);
   } catch (error) {
     console.error("Skillex data import failed:", error);
-    showToast(error.message || "We couldn't import this backup.", "error", 7000);
+    showToast(getUserFacingError(error, "We couldn't import this backup."), "error", 7000);
   } finally {
     input.value = "";
   }
@@ -4399,7 +4639,7 @@ function attachContactForm() {
       if (formStatus) formStatus.textContent = "Your message was sent to Skillex. We’ll reply to the email address you provided.";
       showToast("Your message was sent. We’ll reply to the email address you provided.", "success", 7000);
     } catch (error) {
-      const message = error?.message || "Unable to send your message. Please try again.";
+      const message = getUserFacingError(error, "Unable to send your message. Please try again.");
       if (formStatus) formStatus.textContent = message;
       showToast(message, "error");
     } finally {
@@ -4501,7 +4741,7 @@ function attachSwapPage() {
         : "Your skills are saved, but matches could not be loaded. Try again.";
     } catch (error) {
       reportBackendError(error, "save your exchange skills");
-      status.textContent = error?.message || "We couldn't save your skills. Please try again.";
+      status.textContent = getUserFacingError(error, "We couldn't save your skills. Please try again.");
     } finally {
       if (submit) submit.disabled = false;
     }
@@ -4604,9 +4844,16 @@ function renderSwapRequests() {
         requester && ["requested", "accepted"].includes(status) ? ["cancelled", "Cancel"] : null,
         status === "accepted" ? ["completed", "Mark completed"] : null
       ].filter(Boolean);
-      return `<article class="swap-request"><div class="swap-request__top"><div><h3>${escapeHTML(request.peerName)}</h3><p>You learn <strong>${escapeHTML(request.learnSkill)}</strong> · You teach <strong>${escapeHTML(request.teachSkill)}</strong></p></div><span class="status-pill">${escapeHTML(status)}</span></div>${request.message ? `<p>“${escapeHTML(request.message)}”</p>` : ""}<div class="swap-request__actions">${actions.map(([nextStatus, label]) => `<button class="btn btn-small swap-action" data-id="${escapeHTML(request.id)}" data-status="${nextStatus}">${label}</button>`).join("")}</div></article>`;
+      const messageLink = request.acceptedAt && ["accepted", "completed", "cancelled"].includes(status)
+        ? `<a class="btn btn-small" href="messages.html?requestId=${encodeURIComponent(request.id)}">${status === "accepted" ? "Open messages" : "View messages"}</a>`
+        : "";
+      return `<article class="swap-request"><div class="swap-request__top"><div><h3>${escapeHTML(request.peerName)}</h3><p>You learn <strong>${escapeHTML(request.learnSkill)}</strong> · You teach <strong>${escapeHTML(request.teachSkill)}</strong></p></div><span class="status-pill">${escapeHTML(status)}</span></div>${request.message ? `<p>“${escapeHTML(request.message)}”</p>` : ""}<div class="swap-request__actions">${actions.map(([nextStatus, label]) => `<button class="btn btn-small swap-action" data-id="${escapeHTML(request.id)}" data-status="${nextStatus}">${label}</button>`).join("")}${messageLink}</div></article>`;
     }).join("") : `<p class="status-pill">No exchange requests yet. Use the form above to find a peer.</p>`;
-    target.querySelectorAll(".swap-action").forEach((button) => button.addEventListener("click", () => updateSwapStatus(button.dataset.id, button.dataset.status)));
+    target.querySelectorAll(".swap-action").forEach((button) => button.addEventListener("click", async () => {
+      button.disabled = true;
+      const updated = await updateSwapStatus(button.dataset.id, button.dataset.status);
+      if (!updated && button.isConnected) button.disabled = false;
+    }));
   }
   renderSwapSummary();
 }
@@ -4618,8 +4865,11 @@ async function updateSwapStatus(id, status) {
     saveSwapRequests(requests);
     if (getCurrentUser()?.id) saveSwapNotificationSnapshot(requests, getCurrentUser().id);
     renderSwapRequests();
+    if (status === "accepted") navigateTo(`messages.html?requestId=${encodeURIComponent(id)}`);
+    return true;
   } catch (error) {
     reportBackendError(error, "update the exchange request");
+    return false;
   }
 }
 
@@ -4628,6 +4878,294 @@ function renderSwapSummary() {
   if (!target) return;
   const requests = getSwapRequests();
   target.innerHTML = requests.length ? `<div class="stat-list">${requests.slice(0, 4).map((request) => `<div class="stat-item"><strong>${escapeHTML(request.peerName)}</strong> — ${escapeHTML(request.learnSkill)} for ${escapeHTML(request.teachSkill)} <span class="status-pill">${escapeHTML(request.status)}</span></div>`).join("")}</div><p class="detail-actions"><a class="btn btn-small" href="swap.html">Manage swaps</a></p>` : `<p>No exchanges yet. <a href="swap.html">Find a student to swap skills with.</a></p>`;
+}
+
+function formatMessageDate(value, includeDate = false) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, includeDate
+    ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+    : { hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+function getMessageInitials(name) {
+  return String(name || "Skillex member").trim().split(/\s+/).slice(0, 2)
+    .map((part) => part[0] || "").join("").toLocaleUpperCase() || "S";
+}
+
+function setMessagesRoute(requestId = "") {
+  const route = new URL("/messages.html", window.location.origin);
+  if (requestId) route.searchParams.set("requestId", requestId);
+  window.SkillexReplaceRouteState?.(`${route.pathname}${route.search}`);
+}
+
+function initializeMessagesPage() {
+  const layout = document.getElementById("messages-layout");
+  const list = document.getElementById("messages-thread-list");
+  const search = document.getElementById("messages-search");
+  const empty = document.getElementById("messages-empty");
+  const activePanel = document.getElementById("messages-active");
+  const thread = document.getElementById("messages-thread");
+  const compose = document.getElementById("messages-compose");
+  const composeInput = document.getElementById("messages-compose-input");
+  const pageStatus = document.getElementById("messages-page-status");
+  if (!layout || !list || !search || !empty || !activePanel || !thread || !compose || !composeInput) return;
+
+  const user = getCurrentUser();
+  if (!user?.id) return;
+
+  let inbox = [];
+  let selectedRequestId = "";
+  let selectedRequest = null;
+  let alive = true;
+  let interval = 0;
+  let unsubscribe = null;
+  let subscribedRequestIds = "";
+  let selectionSequence = 0;
+  const queryParams = new URLSearchParams(window.SKILLEX_ROUTE_URL?.search || "");
+  const requestedId = queryParams.get("requestId") || "";
+  const threadStatus = document.getElementById("messages-thread-status");
+
+  const updateEmptyState = () => {
+    const heading = empty.querySelector("h2");
+    const description = empty.querySelector("p");
+    const link = empty.querySelector("a");
+    const hasThreads = inbox.length > 0;
+    if (heading) heading.textContent = hasThreads ? "Choose a conversation" : "Your exchange conversations";
+    if (description) {
+      description.textContent = hasThreads
+        ? "Select a conversation from your inbox to read and reply."
+        : "Accept a skill-exchange request to start messaging your partner.";
+    }
+    if (link) link.hidden = hasThreads;
+  };
+
+  const updateThreadList = () => {
+    const query = search.value.trim().toLocaleLowerCase();
+    const filtered = inbox.filter((request) => [
+      request.peerName,
+      request.learnSkill,
+      request.teachSkill,
+      request.latestMessage?.body,
+      request.message
+    ].some((value) => String(value || "").toLocaleLowerCase().includes(query)));
+
+    list.innerHTML = filtered.length ? filtered.map((request) => {
+      const preview = request.latestMessage?.body || request.message || "Say hello and plan your exchange.";
+      const when = request.latestMessage?.created_at || request.acceptedAt || request.createdAt;
+      const unread = request.unreadCount || 0;
+      return `<button class="messages-thread-button${request.id === selectedRequestId ? " is-active" : ""}" type="button" data-message-request-id="${escapeHTML(request.id)}" aria-pressed="${request.id === selectedRequestId}">
+        <span class="messages-avatar" aria-hidden="true">${escapeHTML(getMessageInitials(request.peerName))}</span>
+        <span class="messages-thread-copy">
+          <span class="messages-thread-top"><strong>${escapeHTML(request.peerName)}</strong><time>${escapeHTML(formatMessageDate(when, true))}</time></span>
+          <span class="messages-thread-skills">${escapeHTML(request.learnSkill)} ↔ ${escapeHTML(request.teachSkill)}</span>
+          <span class="messages-thread-preview">${escapeHTML(preview)}</span>
+        </span>
+        ${unread ? `<span class="messages-thread-unread" aria-label="${unread} unread">${unread > 9 ? "9+" : unread}</span>` : ""}
+      </button>`;
+    }).join("") : `<p class="messages-list-empty">${inbox.length ? "No conversations match your search." : "Accepted exchanges will appear here."}</p>`;
+
+    list.querySelectorAll("[data-message-request-id]").forEach((button) => {
+      button.addEventListener("click", () => selectMessageConversation(button.dataset.messageRequestId));
+    });
+    const unreadTotal = inbox.reduce((total, request) => total + (request.unreadCount || 0), 0);
+    updateMessageUnreadBadge(unreadTotal);
+  };
+
+  const updateMessageRealtime = () => {
+    const ids = inbox.map((request) => request.id).sort().join(",");
+    if (ids === subscribedRequestIds) return;
+    unsubscribe?.();
+    unsubscribe = null;
+    subscribedRequestIds = ids;
+    if (!ids) return;
+    unsubscribe = backend.subscribeToSwapMessages(inbox.map((request) => request.id), () => {
+      refreshMessageInbox(true).catch((error) => {
+        console.error("Could not refresh the conversation after a new message:", error);
+        if (threadStatus) threadStatus.textContent = getUserFacingError(error, "We couldn’t refresh this conversation. We’ll keep trying.");
+      });
+    }, (status) => {
+      if (threadStatus && !["SUBSCRIBED", "CLOSED"].includes(status)) {
+        threadStatus.textContent = "Live updates are reconnecting. We’ll check for new messages automatically.";
+      } else if (threadStatus && status === "SUBSCRIBED") {
+        threadStatus.textContent = "";
+      }
+    });
+  };
+
+  const renderConversation = async (request, preserveScroll = false) => {
+    const sequence = ++selectionSequence;
+    selectedRequest = request;
+    selectedRequestId = request.id;
+    layout.classList.add("has-active-thread");
+    empty.hidden = true;
+    activePanel.hidden = false;
+    pageStatus.textContent = "";
+
+    const peerName = request.peerName || "Skillex learner";
+    document.getElementById("messages-peer-avatar").textContent = getMessageInitials(peerName);
+    document.getElementById("messages-peer-name").textContent = peerName;
+    document.getElementById("messages-peer-subtitle").textContent = `${request.learnSkill} ↔ ${request.teachSkill}`;
+    document.getElementById("messages-request-status").textContent = request.status;
+    document.getElementById("messages-exchange-context").innerHTML =
+      `<strong>Skill exchange</strong> &nbsp; You learn ${escapeHTML(request.learnSkill)} · You share ${escapeHTML(request.teachSkill)}`;
+    compose.hidden = request.status !== "accepted";
+    composeInput.disabled = request.status !== "accepted";
+    threadStatus.textContent = request.status === "accepted"
+      ? "Keep passwords and payment details private."
+      : "This exchange is no longer active. The conversation is read-only.";
+    updateThreadList();
+
+    const previousBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+    thread.setAttribute("aria-busy", "true");
+    try {
+      const messages = await backend.loadSwapMessages(request.id);
+      if (!alive || sequence !== selectionSequence) return;
+      const messageRows = messages.map((message) => {
+        const mine = message.sender_id === user.id;
+        const metadata = `${formatMessageDate(message.created_at)}${mine && message.read_at ? " · Read" : ""}`;
+        return `<article class="messages-bubble${mine ? " is-mine" : ""}"><p>${escapeHTML(message.body)}</p><time>${escapeHTML(metadata)}</time></article>`;
+      }).join("");
+      const requestNote = request.message
+        ? `<p class="messages-first-note"><strong>Original exchange note:</strong> ${escapeHTML(request.message)}</p>`
+        : "";
+      thread.innerHTML = messageRows || requestNote || `<p class="messages-first-note">No messages yet. Say hello to start planning your exchange.</p>`;
+      if (preserveScroll && previousBottom > 80) thread.scrollTop = Math.max(0, thread.scrollHeight - thread.clientHeight - previousBottom);
+      else thread.scrollTop = thread.scrollHeight;
+
+      if (request.unreadCount > 0) {
+        try {
+          await backend.markSwapMessagesRead(request.id, user.id);
+          request.unreadCount = 0;
+          updateThreadList();
+          await refreshUnreadMessageCount();
+        } catch (error) {
+          console.error("Could not mark incoming messages as read:", error);
+          threadStatus.textContent = getUserFacingError(error, "The messages loaded, but we couldn't update their read status.");
+        }
+      }
+    } catch (error) {
+      if (!alive || sequence !== selectionSequence) return;
+      console.error("Could not load this Skillex conversation:", error);
+      thread.innerHTML = `<p class="messages-list-empty">${escapeHTML(getUserFacingError(error, "We couldn't load this conversation. Try again."))}</p>`;
+    } finally {
+      if (sequence === selectionSequence) thread.removeAttribute("aria-busy");
+    }
+  };
+
+  const selectMessageConversation = async (requestId) => {
+    const request = inbox.find((item) => item.id === requestId);
+    if (!request) return;
+    setMessagesRoute(request.id);
+    await renderConversation(request);
+  };
+
+  const refreshMessageInbox = async (preserveScroll = false) => {
+    if (!alive || document.visibilityState === "hidden") return;
+    const previousId = selectedRequestId;
+    const nextInbox = await backend.loadMessageInbox(user.id, skillCatalog);
+    if (!alive) return;
+    inbox = nextInbox.sort((left, right) =>
+      Date.parse(right.latestMessage?.created_at || right.acceptedAt || right.createdAt)
+        - Date.parse(left.latestMessage?.created_at || left.acceptedAt || left.createdAt)
+    );
+    updateEmptyState();
+    updateThreadList();
+    updateMessageRealtime();
+    const nextSelected = inbox.find((request) => request.id === previousId);
+    if (nextSelected) await renderConversation(nextSelected, preserveScroll);
+    await refreshUnreadMessageCount();
+  };
+
+  search.addEventListener("input", updateThreadList);
+  document.getElementById("messages-back")?.addEventListener("click", () => {
+    selectedRequestId = "";
+    selectedRequest = null;
+    layout.classList.remove("has-active-thread");
+    activePanel.hidden = true;
+    empty.hidden = false;
+    setMessagesRoute();
+    updateEmptyState();
+    updateThreadList();
+  });
+  compose.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = composeInput.value.trim();
+    if (!selectedRequest || selectedRequest.status !== "accepted" || !body) return;
+    const sendButton = compose.querySelector('button[type="submit"]');
+    if (sendButton) sendButton.disabled = true;
+    threadStatus.textContent = "Sending…";
+    try {
+      await backend.sendSwapMessage(selectedRequest.id, user.id, body);
+      composeInput.value = "";
+      await refreshMessageInbox();
+      threadStatus.textContent = "Keep passwords and payment details private.";
+    } catch (error) {
+      console.error("Could not send this Skillex message:", error);
+      threadStatus.textContent = getUserFacingError(error, "We couldn't send your message. Check your connection and try again.");
+    } finally {
+      if (sendButton) sendButton.disabled = false;
+    }
+  });
+  composeInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      compose.requestSubmit();
+    }
+  });
+
+  const cleanup = () => {
+    alive = false;
+    if (interval) window.clearInterval(interval);
+    unsubscribe?.();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "visible") refreshMessageInbox(true).catch((error) => {
+      console.error("Could not refresh Skillex messages:", error);
+      if (threadStatus) threadStatus.textContent = getUserFacingError(error, "We couldn’t refresh your messages. We’ll keep trying.");
+    });
+  };
+  window.__SKILLEX_MESSAGES_CLEANUP = cleanup;
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  layout.setAttribute("aria-busy", "true");
+  backend.loadMessageInbox(user.id, skillCatalog).then(async (loadedInbox) => {
+    if (!alive) return;
+    inbox = loadedInbox.sort((left, right) =>
+      Date.parse(right.latestMessage?.created_at || right.acceptedAt || right.createdAt)
+        - Date.parse(left.latestMessage?.created_at || left.acceptedAt || left.createdAt)
+    );
+    updateEmptyState();
+    updateThreadList();
+    updateMessageRealtime();
+    if (requestedId) {
+      if (inbox.some((request) => request.id === requestedId)) {
+        await selectMessageConversation(requestedId);
+      } else {
+        pageStatus.textContent = "This conversation isn’t available to your account or the exchange hasn’t been accepted.";
+      }
+    } else if (window.matchMedia("(min-width: 601px)").matches && inbox.length) {
+      await selectMessageConversation(inbox[0].id);
+    }
+    await refreshUnreadMessageCount();
+    interval = window.setInterval(() => {
+      refreshMessageInbox(true).catch((error) => {
+        console.error("Could not refresh Skillex messages:", error);
+        if (threadStatus) {
+          threadStatus.textContent = navigator.onLine === false
+            ? "You’re offline. Messages will refresh when you reconnect."
+            : getUserFacingError(error, "We couldn’t refresh your messages. We’ll keep trying.");
+        }
+      });
+    }, 30000);
+  }).catch((error) => {
+    if (!alive) return;
+    console.error("Could not load Skillex conversations:", error);
+    pageStatus.textContent = getUserFacingError(error, "We couldn’t load your conversations. Refresh and try again.");
+    list.innerHTML = `<p class="messages-list-empty">${escapeHTML(pageStatus.textContent)}</p>`;
+  }).finally(() => {
+    if (alive) layout.removeAttribute("aria-busy");
+  });
 }
 
 function getJoinedCommunities() { return readStorage(STORAGE_KEYS.communities, []); }
@@ -4687,7 +5225,7 @@ function attachProfileImage() {
       showToast("Profile photo updated.", "success");
     } catch (error) {
       preview.src = getCurrentUser()?.avatarUrl || fallback;
-      if (uploadStatus) uploadStatus.textContent = error.message || "Unable to upload this photo.";
+      if (uploadStatus) uploadStatus.textContent = getUserFacingError(error, "Unable to upload this photo.");
       reportBackendError(error, "update your profile photo");
     } finally {
       URL.revokeObjectURL(previewUrl);
@@ -4947,6 +5485,27 @@ async function hydrateUserData(userId) {
   return state;
 }
 
+function mergeLocalCoursePractice(content, localSkill) {
+  const mergedContent = { ...content };
+  if (!Array.isArray(content.lessonDetails)) return mergedContent;
+
+  const localLessons = new Map(
+    (localSkill.lessonDetails || []).map((lesson) => [lesson.title, lesson])
+  );
+  mergedContent.lessonDetails = content.lessonDetails.map((lesson) => {
+    const localLesson = localLessons.get(lesson.title);
+    if (!localLesson) return lesson;
+
+    return {
+      ...lesson,
+      interactive: localLesson.interactive || lesson.interactive,
+      exercises: localLesson.exercises || lesson.exercises,
+      miniProject: localLesson.miniProject || lesson.miniProject
+    };
+  });
+  return mergedContent;
+}
+
 async function hydrateCourseCatalog() {
   const remoteSkills = await backend.loadCourses();
   const localSkills = new Map(skillCatalog.map((skill) => [skill.id, skill]));
@@ -4955,7 +5514,7 @@ async function hydrateCourseCatalog() {
     if (!skill) {
       throw new Error(`The local course data is missing for "${entry.title}" (${entry.id}).`);
     }
-    const content = entry.course_content || {};
+    const content = mergeLocalCoursePractice(entry.course_content || {}, skill);
     Object.assign(skill, content, {
       id: entry.id,
       title: entry.title,
@@ -5157,14 +5716,18 @@ async function renderHomeExchangePanel() {
 function initializePage() {
   updateAuthLinks();
   if (!ensureProtectedAccess()) return;
+  attachPasswordVisibility();
   const page = window.SKILLEX_ROUTE_URL?.pathname.split("/").pop() || "";
+  window.__SKILLEX_MESSAGES_CLEANUP?.();
+  window.__SKILLEX_MESSAGES_CLEANUP = null;
+  if (page === "messages.html") initializeMessagesPage();
   if (page === "login.html") showLoginRequirementNotice();
   if (page === "index.html") renderHomePage(true);
   applyAccessibilityPreferences();
   syncSettingsPreferences();
   window.SkillexSettingsNavigation?.initialize();
   window.SkillexAppLifecycle?.initSettings();
-  initializeSwapNotifications(["dashboard.html", "swap.html", "settings.html"].includes(page));
+  initializeSwapNotifications(true);
   attachFormDrafts();
   attachBrowseInteractions();
   renderDashboard();
@@ -5183,6 +5746,39 @@ function initializePage() {
   attachDiscussionForm();
   renderCommunityDashboard();
   loadPublishedContent().catch((error) => console.error("Could not load Skillex content:", error));
+}
+
+function showInvitationAccountStatus(session, error) {
+  const status = document.getElementById("complete-invitation-account");
+  if (!status) return;
+
+  const routeUrl = window.SKILLEX_ROUTE_URL || new URL(window.location.href);
+  const callbackParams = new URLSearchParams(routeUrl.search);
+  new URLSearchParams(routeUrl.hash.replace(/^#/, "")).forEach((value, key) => callbackParams.set(key, value));
+  const callbackError = callbackParams.get("error_description") || callbackParams.get("error_code");
+
+  if (error || callbackError) {
+    status.textContent = getUserFacingError(
+      error || new Error(callbackError),
+      "We couldn't verify this invitation. Open the latest invitation email and try again."
+    );
+  } else if (session?.user && (
+    callbackParams.get("type") === "invite"
+    || routeUrl.searchParams.has("requestId")
+    || session.user.user_metadata?.access_request_id
+  )) {
+    const email = session.user.email;
+    const nameInput = document.querySelector('#complete-invitation-form input[name="name"]');
+    if (nameInput && !nameInput.value) {
+      nameInput.value = session.user.user_metadata?.display_name || "";
+    }
+    status.textContent = email
+      ? `Invitation verified for ${email}. Choose a password to finish setting up your account.`
+      : "Invitation verified. Choose a password to finish setting up your account.";
+  } else {
+    status.textContent = "Open the latest Skillex invitation email in this browser to verify your account before choosing a password.";
+  }
+  status.hidden = false;
 }
 
 async function initializeApp() {
@@ -5213,6 +5809,7 @@ async function initializeApp() {
   const immediatePages = new Set([
     "index.html",
     "about.html",
+    "browse.html",
     "contact.html",
     "privacy.html",
     "settings.html",
@@ -5220,14 +5817,15 @@ async function initializeApp() {
     "communities.html",
     "login.html",
     "signup.html",
+    "skill.html",
     "complete-profile.html",
     "forgot-password.html",
     "reset-password.html",
     "terms.html"
   ]);
-  const protectedPages = new Set(["dashboard.html", "profile.html", "saved-skills.html"]);
+  const protectedPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "messages.html"]);
   const coursePages = new Set(["browse.html", "skill.html", "dashboard.html", "saved-skills.html"]);
-  const userDataPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "settings.html", "swap.html", "communities.html"]);
+  const userDataPages = new Set(["dashboard.html", "profile.html", "saved-skills.html", "settings.html", "swap.html", "communities.html", "messages.html"]);
   const currentUser = getCurrentUser();
   if (immediatePages.has(page) || (protectedPages.has(page) && currentUser?.id)) {
     initializePage();
@@ -5239,6 +5837,7 @@ async function initializeApp() {
       let userId = "";
       try {
         const session = await backend.getSession();
+        if (pageAtStart === "complete-profile.html") showInvitationAccountStatus(session);
         clearAuthCallbackUrl();
         if (!session) {
           saveCurrentUser(null);
@@ -5249,6 +5848,7 @@ async function initializeApp() {
         }
       } catch (error) {
         reportBackendError(error, "connect to Skillex");
+        if (pageAtStart === "complete-profile.html") showInvitationAccountStatus(null, error);
         saveCurrentUser(null);
         clearAuthCallbackUrl();
       }
@@ -5262,6 +5862,7 @@ async function initializeApp() {
           reportBackendError(error, "load Skillex learning data");
         }
       }
+      initializeSwapNotifications(true);
       if (!isCurrentPage()) return;
       if (pageAtStart === "index.html") renderHomePage(false);
       if (pageAtStart === "dashboard.html") renderDashboard();

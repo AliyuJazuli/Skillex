@@ -12,7 +12,30 @@ window.SkillexBackend = (() => {
   }
 
   function throwIfError(result) {
-    if (result.error) throw result.error;
+    if (result.error) {
+      const { code, message = "" } = result.error;
+      const messagingRelationMissing = (code === "42P01" || code === "PGRST205")
+        && /swap_messages/i.test(message);
+      const messagingColumnsMissing = (code === "42703" || code === "PGRST204")
+        && /(accepted_at|requester_acceptance_seen_at)/i.test(message);
+      if (messagingRelationMissing || messagingColumnsMissing) {
+        const migrationError = new Error(
+          "In-site messaging is not set up yet. Apply supabase/migrations/20261225202800_in_site_messages.sql to the Skillex Supabase project."
+        );
+        migrationError.cause = result.error;
+        throw migrationError;
+      }
+      if ((code === "42703" || code === "PGRST204")
+        && /custom_skill/i.test(message)
+        && /(profile_skills|swap_requests)/i.test(message)) {
+        const migrationError = new Error(
+          "The Skillex database is missing custom-skill support. Apply supabase/migrations/20261115120000_support_custom_swap_skills.sql to the Skillex Supabase project."
+        );
+        migrationError.cause = result.error;
+        throw migrationError;
+      }
+      throw result.error;
+    }
     return result.data;
   }
 
@@ -278,7 +301,7 @@ window.SkillexBackend = (() => {
   async function loadSwapRequests(userId, catalog) {
     const db = getClient();
     const requestRows = throwIfError(await db.from("swap_requests")
-      .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,learn_custom_skill,teach_custom_skill,message,status,created_at")
+      .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,learn_custom_skill,teach_custom_skill,message,status,created_at,updated_at,accepted_at,requester_acceptance_seen_at")
       .or(`requester_id.eq.${userId},receiver_id.eq.${userId}`)
       .order("created_at", { ascending: false }));
     const peerIds = [...new Set(requestRows.map((request) =>
@@ -306,7 +329,10 @@ window.SkillexBackend = (() => {
         ...(request.teach_custom_skill ? { teachCustomSkill: request.teach_custom_skill } : {}),
         message: request.message,
         status: request.status,
-        createdAt: request.created_at
+        createdAt: request.created_at,
+        updatedAt: request.updated_at,
+        acceptedAt: request.accepted_at,
+        acceptanceSeenAt: request.requester_acceptance_seen_at
       };
     });
   }
@@ -318,7 +344,7 @@ window.SkillexBackend = (() => {
       db.from("learning_progress").select("skill_id,completed_lessons,active_lesson,notes,quiz_scores,time_spent_seconds,updated_at").eq("user_id", userId),
       db.from("saved_lessons").select("skill_id,lesson_title").eq("user_id", userId),
       db.from("swap_requests")
-        .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,learn_custom_skill,teach_custom_skill,message,status,created_at")
+        .select("id,requester_id,receiver_id,learn_skill_id,teach_skill_id,learn_custom_skill,teach_custom_skill,message,status,created_at,updated_at,accepted_at,requester_acceptance_seen_at")
         .or(`requester_id.eq.${userId},receiver_id.eq.${userId}`)
         .order("created_at", { ascending: false })
     ]);
@@ -363,7 +389,10 @@ window.SkillexBackend = (() => {
           ...(request.teach_custom_skill ? { teachCustomSkill: request.teach_custom_skill } : {}),
           message: request.message,
           status: request.status,
-          createdAt: request.created_at
+          createdAt: request.created_at,
+          updatedAt: request.updated_at,
+          acceptedAt: request.accepted_at,
+          acceptanceSeenAt: request.requester_acceptance_seen_at
         };
       })
     };
@@ -551,6 +580,102 @@ window.SkillexBackend = (() => {
       .single());
   }
 
+  async function markSwapAcceptanceSeen(requestId, requesterId) {
+    if (!requestId || !requesterId) return false;
+    const updated = throwIfError(await getClient().from("swap_requests")
+      .update({ requester_acceptance_seen_at: new Date().toISOString() })
+      .eq("id", requestId)
+      .eq("requester_id", requesterId)
+      .is("requester_acceptance_seen_at", null)
+      .select("id"));
+    return updated.length > 0;
+  }
+
+  async function loadSwapMessages(requestId, limit = 100) {
+    const messages = throwIfError(await getClient().from("swap_messages")
+      .select("id,swap_request_id,sender_id,body,created_at,read_at")
+      .eq("swap_request_id", requestId)
+      .order("created_at", { ascending: false })
+      .limit(limit));
+    return messages.reverse();
+  }
+
+  async function loadMessageInbox(userId, catalog) {
+    const requests = (await loadSwapRequests(userId, catalog)).filter((request) =>
+      request.acceptedAt && ["accepted", "completed", "cancelled"].includes(request.status)
+    );
+    const db = getClient();
+    return Promise.all(requests.map(async (request) => {
+      const [latestMessages, unreadMessages] = await Promise.all([
+        db.from("swap_messages")
+          .select("id,swap_request_id,sender_id,body,created_at,read_at")
+          .eq("swap_request_id", request.id)
+          .order("created_at", { ascending: false })
+          .limit(1),
+        db.from("swap_messages")
+          .select("id")
+          .eq("swap_request_id", request.id)
+          .neq("sender_id", userId)
+          .is("read_at", null)
+      ]);
+      const latest = throwIfError(latestMessages)[0] || null;
+      const unreadCount = throwIfError(unreadMessages).length;
+      return { ...request, latestMessage: latest, unreadCount };
+    }));
+  }
+
+  async function sendSwapMessage(requestId, senderId, body) {
+    const normalizedBody = String(body || "").trim();
+    if (!requestId || !senderId) throw new Error("A signed-in participant is required to send a message.");
+    if (!normalizedBody) throw new Error("Write a message before sending it.");
+    if (normalizedBody.length > 2000) throw new Error("Messages must be 2,000 characters or fewer.");
+    return throwIfError(await getClient().from("swap_messages").insert({
+      swap_request_id: requestId,
+      sender_id: senderId,
+      body: normalizedBody
+    }).select("id,swap_request_id,sender_id,body,created_at,read_at").single());
+  }
+
+  async function markSwapMessagesRead(requestId, readerId) {
+    if (!requestId || !readerId) return [];
+    return throwIfError(await getClient().from("swap_messages")
+      .update({ read_at: new Date().toISOString() })
+      .eq("swap_request_id", requestId)
+      .neq("sender_id", readerId)
+      .is("read_at", null)
+      .select("id"));
+  }
+
+  async function loadUnreadMessageCount(userId) {
+    if (!userId) return 0;
+    const messages = throwIfError(await getClient().from("swap_messages")
+      .select("id")
+      .neq("sender_id", userId)
+      .is("read_at", null));
+    return messages.length;
+  }
+
+  function subscribeToSwapMessages(requestIds, onMessage, onStatus) {
+    const db = getClient();
+    const validRequestIds = [...new Set(requestIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)))];
+    if (!validRequestIds.length || typeof db.channel !== "function") return null;
+
+    let channel = db.channel(`skillex-swap-messages-${crypto.randomUUID()}`);
+    validRequestIds.forEach((requestId) => {
+      channel = channel.on("postgres_changes", {
+        event: "INSERT",
+        schema: "public",
+        table: "swap_messages",
+        filter: `swap_request_id=eq.${requestId}`
+      }, (payload) => onMessage(payload.new));
+    });
+    channel.subscribe((status) => onStatus?.(status));
+    return () => {
+      if (typeof db.removeChannel === "function") db.removeChannel(channel);
+      else channel.unsubscribe?.();
+    };
+  }
+
   async function uploadAvatar(userId, file, oldPath) {
     const db = getClient();
     const extension = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
@@ -595,6 +720,13 @@ window.SkillexBackend = (() => {
     loadSwapRequests,
     createSwapRequest,
     updateSwapStatus,
+    markSwapAcceptanceSeen,
+    loadSwapMessages,
+    loadMessageInbox,
+    sendSwapMessage,
+    markSwapMessagesRead,
+    loadUnreadMessageCount,
+    subscribeToSwapMessages,
     uploadAvatar,
     getAvatarUrl
   };

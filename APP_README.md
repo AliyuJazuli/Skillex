@@ -14,6 +14,7 @@ Skillex helps people teach what they know, learn from others, and make progress 
 - **Forgot password?** on Login sends a secure reset link. Signed-in users can change a password after confirming the current password or request a reset email from Settings.
 - **Create a profile** with your learning and teaching goals to discover peers after access is granted.
 - **Request an exchange** with a member and manage the request from the exchange area.
+- **Accept an exchange request** to open its Messages conversation. The person who sent it receives an in-app notification the next time they use Skillex. Messages are available only for accepted exchanges; completed or cancelled conversations remain viewable but read-only.
 - **Settings** groups appearance, app installation and updates, exchange alerts, accessibility, learning-data backups, security, and account controls for signed-in members. Appearance offers System, Light, and Dark choices that save automatically; mobile users can jump between sections from a compact picker.
 
 An account is required for profiles, saved items, cross-device progress, and peer exchanges. Public course information remains available to visitors.
@@ -26,6 +27,7 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 
 - Supabase Auth manages account sessions and confirmation links.
 - Profiles, goals, saved skills, lesson progress, and exchange requests are stored in Postgres.
+- Exchange conversations and read receipts are stored in `swap_messages`; row-level security limits access to the two request participants. Sending is allowed while the exchange is accepted.
 - Avatar files are stored in a private bucket and served with expiring signed URLs.
 - Lesson curriculum is loaded from the `skills.course_content` records. The migration set includes both the full skill seed and curated authored lessons.
 - The browser keeps an application cache for responsive startup. Authenticated startup replaces private learning data with the signed-in account's server copy.
@@ -41,12 +43,12 @@ Page-to-page navigation keeps the browser address at the Skillex homepage while 
 
 ## Release checklist
 
-1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql` and `20261115120000_support_custom_swap_skills.sql`.
+1. Apply all SQL migrations in filename order to the dedicated Skillex project only, including `20261114170000_force_row_level_security.sql`, `20261115120000_support_custom_swap_skills.sql`, and `20261225202800_in_site_messages.sql`.
 2. Verify the app's public Supabase URL and publishable key match that project.
 3. Set the Supabase Auth Site URL to `https://skillex-hydev.netlify.app` and allow that origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs.
 4. Keep public sign-up disabled and email confirmation enabled. Configure custom SMTP and branded invite/reset templates. Verify an owner-issued invitation, account completion, sign-in, password recovery, password change, and sign-out.
 5. Set the server-side Supabase and owner environment variables. Configure Gmail OAuth variables for Contact. Deploy and verify the `access-requests`, `admin`, `contact`, and `public-content` Functions without exposing secrets.
-6. Test profile edits, skill goals, avatar upload, settings, data backup import/export, saved content, learning progress, and exchange-request status changes with controlled accounts.
+6. With two controlled accounts, test request acceptance, automatic chat opening, participant-only message access, message sending/read receipts, and the requester's acceptance notification. Also test profile edits, skill goals, avatar upload, settings, data backup import/export, saved content, and learning progress.
 7. Run `node --test tests/*.test.cjs` and the syntax checks in the root [README](README.md). Check skeletons, route transitions, legal-page back links, and responsive layouts at mobile and desktop widths.
 8. Deploy only after the backend checks pass, then verify the hosted origin, page metadata, icons, and responsive layouts.
 9. Verify the site in Google Search Console, submit `https://skillex-hydev.netlify.app/sitemap.xml`, and request indexing for the homepage and privacy policy.

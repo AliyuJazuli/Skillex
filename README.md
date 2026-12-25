@@ -13,6 +13,7 @@ Skillex is a peer-learning platform for discovering skills, following guided les
 - Save skills and lessons to revisit later.
 - Create a profile, set learning and teaching goals, and find peers.
 - Send and manage skill-exchange requests.
+- Message a partner after an exchange is accepted; completed or cancelled threads remain read-only.
 - Request access, finish an invited account, and recover or change a password.
 - Use responsive public pages, route-specific loading skeletons, and installable app assets.
 - Navigate between pages with animated transitions; legal pages provide a back link.
@@ -60,8 +61,9 @@ The SQL migrations in `supabase/migrations/` must be run, in filename order, aga
 5. `20261113221400_admin_dashboard.sql`
 6. `20261114170000_force_row_level_security.sql`
 7. `20261115120000_support_custom_swap_skills.sql`
+8. `20261225202800_in_site_messages.sql`
 
-The first migration creates the schema, storage bucket, and row-level security policies. The second adds learning fields and all 17 catalog entries. The third adds authored lesson material. The fourth creates the private invitation-request table. The fifth adds shared community posts and owner-managed site pages and announcements. The sixth forces row-level security on application data tables. The seventh adds custom skill fields to existing profile-skill and exchange-request records. Do not run these migrations against another Supabase project.
+The first migration creates the schema, storage bucket, and row-level security policies. The second adds learning fields and all 17 catalog entries. The third adds authored lesson material. The fourth creates the private invitation-request table. The fifth adds shared community posts and owner-managed site pages and announcements. The sixth forces row-level security on application data tables. The seventh adds custom skill fields to existing profile-skill and exchange-request records. The eighth adds participant-only exchange messages, read receipts, and acceptance notifications, and enables Realtime when the project has the standard Supabase publication. The Messages page also refreshes periodically as a fallback. Apply migrations in filename order; do not run them against another Supabase project.
 
 In Supabase Auth settings, keep the email provider enabled, **disable public sign-ups**, set the Site URL to the deployed site, and allow the site origin plus `/complete-profile.html` and `/reset-password.html` as redirect URLs. Keep email confirmation enabled. The owner account must exist in Supabase Auth and its email must match the server-side `ADMIN_EMAIL`.
 

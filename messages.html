@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Skillex | Messages</title>
+    <meta name="description" content="Message your accepted skill-exchange partners on Skillex." />
+    <meta name="theme-color" content="#176b56" />
+    <link rel="icon" href="assets/skillex-icon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="assets/skillex-logo.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="assets/skillex-icon-180.png" />
+    <link rel="manifest" href="site.webmanifest" />
+    <link rel="canonical" href="https://skillex-hydev.netlify.app/messages.html" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script src="js/theme-init.js"></script>
+    <style>
+      body[data-page-loading="true"] > :not(.page-skeleton) { visibility: hidden !important; }
+      .page-skeleton { position: fixed; inset: 0; z-index: 5000; display: block; overflow: auto; background: #f7f7f2; color: #182b25; font: 16px/1.5 "DM Sans", "Segoe UI", sans-serif; }
+      .page-skeleton[data-visible="false"] { display: none; }
+      .page-skeleton__top, .page-skeleton__nav, .page-skeleton__main { width: min(1200px, calc(100% - 3rem)); margin-inline: auto; }
+      .page-skeleton__top { min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid #dfe7df; }
+      .page-skeleton__brand, .page-skeleton__nav, .page-skeleton__chips, .page-skeleton__actions { display: flex; align-items: center; gap: .75rem; }
+      .page-skeleton__nav { min-height: 58px; justify-content: center; }
+      .page-skeleton__block { display: block; min-width: 0; border-radius: .65rem; background: linear-gradient(100deg,#e9eee9 20%,#f4f6f2 42%,#e9eee9 64%); background-size: 220% 100%; animation: page-skeleton-shimmer 1.8s ease-in-out infinite; }
+      .page-skeleton__block--logo { width: 2.2rem; height: 2.2rem; border-radius: .7rem; }
+      .page-skeleton__block--brand-name { width: 5rem; height: 1.1rem; }
+      .page-skeleton__block--action { width: 5rem; height: 2.6rem; border-radius: .8rem; }
+      .page-skeleton__block--nav-item { width: 5.2rem; height: 2rem; border-radius: 999px; }
+      .page-skeleton__main { padding-block: 2.5rem 4rem; }
+      .page-skeleton__messages { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.5fr); gap: 1rem; }
+      @keyframes page-skeleton-shimmer { to { background-position-x: -220%; } }
+      @media (max-width: 760px) {
+        .page-skeleton__top, .page-skeleton__nav, .page-skeleton__main { width: calc(100% - 2.25rem); }
+        .page-skeleton__top { min-height: 68px; }
+        .page-skeleton__nav { justify-content: flex-start; overflow: hidden; }
+        .page-skeleton__nav .page-skeleton__block--nav-item:nth-child(n + 5) { display: none; }
+        .page-skeleton__main { padding-block: 2rem 3.5rem; }
+      }
+      @media (prefers-reduced-motion: reduce) { .page-skeleton__block { animation: none; } }
+      html.dark .page-skeleton { background: #111b17; color: #eef4ef; }
+      html.dark .page-skeleton__block { background: linear-gradient(100deg,#21332b 20%,#34483e 42%,#21332b 64%); background-size: 220% 100%; }
+    </style>
+    <link rel="stylesheet" href="css/style.css" />
+    <meta name="robots" content="noindex, nofollow" />
+  </head>
+  <body>
+    <script src="js/page-skeleton.js"></script>
+    <header class="site-header">
+      <nav class="navbar container">
+        <span class="logo">Skillex</span>
+        <div class="nav-actions">
+          <button class="theme-toggle" type="button" aria-label="Toggle color theme"><span class="theme-toggle__icon">☀️</span></button>
+        </div>
+      </nav>
+    </header>
+
+    <main class="container page-shell messages-page">
+      <section class="page-hero">
+        <p class="eyebrow">Connect</p>
+        <h1>Messages</h1>
+        <p>Plan your next step with people you’ve matched with.</p>
+      </section>
+
+      <section class="messages-layout" id="messages-layout" aria-busy="true">
+        <aside class="messages-inbox" aria-label="Your conversations">
+          <div class="messages-inbox__heading">
+            <div><h2>Conversations</h2><p>Accepted skill exchanges</p></div>
+            <span id="messages-unread-total" class="messages-unread-total" hidden></span>
+          </div>
+          <label class="messages-search">
+            <span class="visually-hidden">Search conversations</span>
+            <span aria-hidden="true">⌕</span>
+            <input id="messages-search" type="search" placeholder="Search people, skills, recent messages" autocomplete="off" />
+          </label>
+          <div id="messages-thread-list" class="messages-thread-list" aria-live="polite">
+            <p class="messages-loading">Loading conversations…</p>
+          </div>
+        </aside>
+
+        <section class="messages-conversation" aria-label="Conversation">
+          <div id="messages-empty" class="messages-empty">
+            <span class="messages-empty__icon" aria-hidden="true">↔</span>
+            <h2>Your exchange conversations</h2>
+            <p>Accept a skill-exchange request to start messaging your partner.</p>
+            <a class="btn btn-small" href="swap.html">View exchanges</a>
+          </div>
+          <div id="messages-active" class="messages-active" hidden>
+            <header class="messages-conversation__header">
+              <button id="messages-back" class="messages-back" type="button" aria-label="Back to conversations">‹ <span>Messages</span></button>
+              <span id="messages-peer-avatar" class="messages-avatar" aria-hidden="true"></span>
+              <div class="messages-peer">
+                <h2 id="messages-peer-name"></h2>
+                <p id="messages-peer-subtitle"></p>
+              </div>
+              <span id="messages-request-status" class="messages-status"></span>
+            </header>
+            <div id="messages-exchange-context" class="messages-exchange-context"></div>
+            <div id="messages-thread" class="messages-thread" role="log" aria-live="polite" aria-relevant="additions text"></div>
+            <p id="messages-thread-status" class="messages-thread-status" role="status" aria-live="polite"></p>
+            <form id="messages-compose" class="messages-compose">
+              <label class="visually-hidden" for="messages-compose-input">Write a message</label>
+              <textarea id="messages-compose-input" name="body" rows="1" maxlength="2000" placeholder="Write a message…" required></textarea>
+              <button class="btn btn-small" type="submit">Send</button>
+            </form>
+          </div>
+        </section>
+      </section>
+      <p id="messages-page-status" class="form-status" role="status" aria-live="polite"></p>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-content">
+        <div class="footer-brand">
+          <p class="footer-attribution">Skillex &mdash; A HYDEV product</p>
+          <a class="footer-hydev" href="https://aliyujazuli.netlify.app/" aria-label="Visit Aliyu Muhammad Jazuli's website">
+            <img src="assets/hydev-logo-tile.png" alt="" width="116" height="90" loading="lazy" decoding="async" />
+          </a>
+          <p class="footer-copyright">&copy; 2026 Skillex. All rights reserved.</p>
+        </div>
+      </div>
+    </footer>
+
+    <script src="js/navigation.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="js/supabase-config.js"></script>
+    <script src="js/backend.js"></script>
+    <script src="js/modules/learning-data.js"></script>
+    <script src="js/modules/learning-ui.js"></script>
+    <script src="js/app-version.js"></script>
+    <script src="js/app-lifecycle.js"></script>
+    <script src="js/script.js"></script>
+  </body>
+</html>

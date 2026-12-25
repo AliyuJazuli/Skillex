@@ -9,6 +9,7 @@
     "forgot-password.html": "forgot-password",
     "index.html": "home",
     "login.html": "login",
+    "messages.html": "messages",
     "privacy.html": "privacy",
     "profile.html": "profile",
     "reset-password.html": "reset-password",
@@ -130,6 +131,13 @@
       return `${heading}<div class="page-skeleton__saved" aria-hidden="true">${Array.from({ length: 4 }, () => card(2)).join("")}</div>`;
     }
 
+    if (page === "messages.html") {
+      return `${heading}<div class="page-skeleton__messages" aria-hidden="true">
+        <aside class="page-skeleton__card">${Array.from({ length: 4 }, () => card(1)).join("")}</aside>
+        <section class="page-skeleton__card">${card(4)}<i class="page-skeleton__block page-skeleton__block--field"></i></section>
+      </div>`;
+    }
+
     if (page === "skill.html") {
       return `${heading}<div class="page-skeleton__course" aria-hidden="true">
         <article class="page-skeleton__card">${card(4)}<div class="page-skeleton__chips"><i class="page-skeleton__block"></i><i class="page-skeleton__block"></i></div><i class="page-skeleton__block page-skeleton__block--button"></i></article>
@@ -173,16 +181,10 @@
   }
 
   function hide() {
-    const wasVisible = skeleton.dataset.visible === "true";
     skeleton.dataset.visible = "false";
     skeleton.setAttribute("aria-hidden", "true");
     document.body.setAttribute("aria-busy", "false");
     delete document.body.dataset.pageLoading;
-    if (!wasVisible) return;
-    document.body.classList.remove("page-entering");
-    void document.body.offsetWidth;
-    document.body.classList.add("page-entering");
-    window.setTimeout(() => document.body.classList.remove("page-entering"), 600);
   }
 
   window.SkillexPageSkeleton = { element: skeleton, show, hide };

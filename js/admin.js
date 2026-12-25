@@ -659,6 +659,17 @@
   }
 
   function initializeActions() {
+    document.querySelectorAll("[data-password-visibility]").forEach((toggle) => {
+      const input = document.getElementById(toggle.getAttribute("aria-controls") || "");
+      if (!input) return;
+      toggle.addEventListener("click", () => {
+        const shouldShow = input.type === "password";
+        input.type = shouldShow ? "text" : "password";
+        toggle.textContent = shouldShow ? "Hide" : "Show";
+        toggle.setAttribute("aria-label", `${shouldShow ? "Hide" : "Show"} password`);
+        toggle.setAttribute("aria-pressed", String(shouldShow));
+      });
+    });
     document.querySelectorAll("[data-admin-tab]").forEach((tab) => {
       tab.addEventListener("click", () => activateTab(tab.dataset.adminTab));
     });
