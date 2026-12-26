@@ -6,6 +6,7 @@ const accessRequestFunction = require("../netlify/functions/access-requests.js")
 const contactFunction = require("../netlify/functions/contact.js");
 const publicContentFunction = require("../netlify/functions/public-content.js");
 const deleteAccountFunction = require("../netlify/functions/delete-account.js");
+const reportMessageFunction = require("../netlify/functions/report-message.js");
 
 const ownerId = "11111111-1111-4111-8111-111111111111";
 const requestId = "22222222-2222-4222-8222-222222222222";
@@ -157,8 +158,8 @@ test("owner member list includes invited Auth users without profiles", async () 
       if (requestUrl.pathname.endsWith("/auth/v1/admin/users")) {
         return jsonResponse(200, {
           users: [
-            { id: invitedId, email: "invitee@example.com", created_at: "2026-12-26T09:00:00Z", user_metadata: {} },
-            { id: activeId, email: "member@example.com", email_confirmed_at: "2026-12-26T09:01:00Z", user_metadata: { full_name: "Active Member" } }
+            { id: invitedId, email: "invitee@example.com", created_at: "2026-12-26T09:00:00Z", last_sign_in_at: null, user_metadata: {} },
+            { id: activeId, email: "member@example.com", email_confirmed_at: "2026-12-26T09:01:00Z", last_sign_in_at: "2026-12-26T10:00:00Z", user_metadata: { full_name: "Active Member" } }
           ]
         });
       }
@@ -180,6 +181,7 @@ test("owner member list includes invited Auth users without profiles", async () 
       assert.equal(members[0].emailConfirmed, false);
       assert.equal(members[1].name, "Profile Name");
       assert.equal(members[1].emailConfirmed, true);
+      assert.equal(members[1].lastSignInAt, "2026-12-26T10:00:00Z");
       assert.equal(hasMore, false);
       assert.equal(calls.find(({ requestUrl }) => requestUrl.pathname.endsWith("/auth/v1/admin/users"))
         .requestUrl.searchParams.get("per_page"), "100");
@@ -189,7 +191,7 @@ test("owner member list includes invited Auth users without profiles", async () 
   });
 });
 
-test("owner overview reports exact request, community, and publishing counts", async () => {
+test("owner overview loads exact statistics in one database request", async () => {
   await withEnvironment({
     SUPABASE_URL: "https://example.supabase.co",
     SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
@@ -199,12 +201,42 @@ test("owner overview reports exact request, community, and publishing counts", a
   }, async () => {
     const previousFetch = global.fetch;
     const calls = [];
-    const counts = {
-      access_requests: { pending: 3, approved: 2, invited: 1, completed: 4, declined: 1 },
-      profiles: { all: 8 },
-      community_posts: { published: 7, hidden: 2, removed: 1 },
-      site_pages: { all: 15, published: 12 },
-      site_announcements: { draft: 2, published: 4 }
+    const metrics = {
+      totalRequests: 11,
+      pendingRequests: 3,
+      approvedRequests: 2,
+      invitedRequests: 1,
+      completedRequests: 4,
+      declinedRequests: 1,
+      members: 8,
+      activeMembers: 4,
+      pendingMembers: 2,
+      suspendedMembers: 1,
+      communityPosts: 10,
+      publishedPosts: 7,
+      hiddenPosts: 2,
+      removedPosts: 1,
+      sitePages: 15,
+      publishedPages: 12,
+      announcements: 6,
+      draftAnnouncements: 2,
+      publishedAnnouncements: 4,
+      messageReports: 10,
+      newMessageReports: 3,
+      inReviewMessageReports: 2,
+      resolvedMessageReports: 4,
+      dismissedMessageReports: 1,
+      exchanges: 17,
+      requestedExchanges: 6,
+      acceptedExchanges: 5,
+      declinedExchanges: 2,
+      cancelledExchanges: 1,
+      completedExchanges: 3,
+      messages: 18,
+      learningProgress: 9,
+      savedSkills: 12,
+      savedLessons: 23,
+      catalogSkills: 17
     };
     global.fetch = async (url, options = {}) => {
       const requestUrl = new URL(String(url));
@@ -216,18 +248,11 @@ test("owner overview reports exact request, community, and publishing counts", a
           email_confirmed_at: "2026-01-01T00:00:00Z"
         });
       }
-      const table = requestUrl.pathname.split("/").pop();
-      const status = requestUrl.searchParams.get("status")?.replace("eq.", "");
-      const published = requestUrl.searchParams.get("published_at") === "not.is.null";
-      const count = counts[table]?.[status || (published ? "published" : "all")];
-      assert.notEqual(count, undefined, `unexpected count request: ${requestUrl}`);
-      return {
-        ok: true,
-        status: 200,
-        headers: { get: (name) => name.toLowerCase() === "content-range" ? `0-0/${count}` : null },
-        json: async () => [],
-        text: async () => "[]"
-      };
+      assert.equal(requestUrl.pathname, "/rest/v1/rpc/admin_dashboard_metrics");
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers.apikey, "service-role-test");
+      assert.deepEqual(JSON.parse(options.body), { p_owner_email: "owner@example.com" });
+      return jsonResponse(200, metrics);
     };
     try {
       const result = await adminFunction.handler({
@@ -244,6 +269,9 @@ test("owner overview reports exact request, community, and publishing counts", a
         completedRequests: 4,
         declinedRequests: 1,
         members: 8,
+        activeMembers: 4,
+        pendingMembers: 2,
+        suspendedMembers: 1,
         communityPosts: 10,
         publishedPosts: 7,
         hiddenPosts: 2,
@@ -252,12 +280,26 @@ test("owner overview reports exact request, community, and publishing counts", a
         publishedPages: 12,
         announcements: 6,
         draftAnnouncements: 2,
-        publishedAnnouncements: 4
+        publishedAnnouncements: 4,
+        messageReports: 10,
+        newMessageReports: 3,
+        inReviewMessageReports: 2,
+        resolvedMessageReports: 4,
+        dismissedMessageReports: 1,
+        exchanges: 17,
+        requestedExchanges: 6,
+        acceptedExchanges: 5,
+        declinedExchanges: 2,
+        cancelledExchanges: 1,
+        completedExchanges: 3,
+        messages: 18,
+        learningProgress: 9,
+        savedSkills: 12,
+        savedLessons: 23,
+        catalogSkills: 17
       });
-      const countCalls = calls.filter(({ requestUrl }) => requestUrl.pathname.includes("/rest/v1/"));
-      assert.equal(countCalls.length, 13);
-      assert.ok(countCalls.every(({ options }) =>
-        options.headers.Prefer === "count=exact" && options.headers.Range === "0-0"));
+      const databaseCalls = calls.filter(({ requestUrl }) => requestUrl.pathname.includes("/rest/v1/"));
+      assert.equal(databaseCalls.length, 1);
     } finally {
       global.fetch = previousFetch;
     }
@@ -437,6 +479,54 @@ test("owner approval sends a Supabase invite before advancing the request to inv
       assert.equal(redirectTo.searchParams.get("requestId"), requestId);
       const statusUpdate = calls.find(({ url, options }) => url.includes("/rest/v1/access_requests") && options.method === "PATCH");
       assert.equal(JSON.parse(statusUpdate.options.body).status, "invited");
+    } finally {
+      global.fetch = previousFetch;
+    }
+  });
+});
+
+test("private message report validates input and falls back to Gmail", async () => {
+  await withEnvironment({
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
+    SUPABASE_PUBLISHABLE_KEY: "publishable-test",
+    GMAIL_CLIENT_ID: "client-id",
+    GMAIL_CLIENT_SECRET: "client-secret",
+    GMAIL_REFRESH_TOKEN: "refresh-token",
+    GMAIL_SENDER_EMAIL: "sender@example.com",
+    CONTACT_RECIPIENT_EMAIL: "owner@example.com"
+  }, async () => {
+    const previousFetch = global.fetch;
+    global.fetch = async (url) => {
+      if (String(url).includes("oauth2.googleapis.com/token")) {
+        return jsonResponse(200, { access_token: "gmail-token" });
+      }
+      if (String(url).includes("gmail.googleapis.com/gmail/v1/users/me/messages/send")) {
+        return jsonResponse(200, { id: "report-email-id" });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+    try {
+      const invalid = await reportMessageFunction.handler({
+        httpMethod: "POST",
+        headers: {},
+        body: JSON.stringify({})
+      });
+      assert.equal(invalid.statusCode, 400);
+
+      const fallback = await reportMessageFunction.handler({
+        httpMethod: "POST",
+        headers: { authorization: "Bearer member-token" },
+        body: JSON.stringify({
+          reporterId: ownerId,
+          reportedUserId: "22222222-2222-4222-8222-222222222222",
+          requestId: requestId,
+          reason: "unsafe",
+          details: "The message asked for private information."
+        })
+      });
+      assert.equal(fallback.statusCode, 202);
+      assert.equal(JSON.parse(fallback.body).delivery, "email");
     } finally {
       global.fetch = previousFetch;
     }
@@ -653,6 +743,7 @@ test("access request reports failure when both database and email fallback are u
       })
     });
     assert.equal(result.statusCode, 503);
+    assert.equal(JSON.parse(result.body).code, "ACCESS_REQUEST_DELIVERY_UNAVAILABLE");
     assert.match(JSON.parse(result.body).error, /couldn't save or email/i);
   });
 });

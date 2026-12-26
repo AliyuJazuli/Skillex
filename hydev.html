@@ -70,6 +70,7 @@
           <button type="button" data-admin-tab="members">Members</button>
           <button type="button" data-admin-tab="moderation">Moderation</button>
           <button type="button" data-admin-tab="announcements">Announcements</button>
+          <button type="button" data-admin-tab="catalog">Skills &amp; homepage</button>
           <button type="button" data-admin-tab="pages">Edit site</button>
         </nav>
 
@@ -189,6 +190,54 @@
             <p class="form-status" id="admin-announcement-status" role="status" aria-live="polite"></p>
           </form>
           <div id="admin-announcements" class="admin-list"></div>
+        </section>
+
+        <section class="admin-panel" data-admin-panel="catalog" hidden>
+          <div class="admin-panel-heading">
+            <div><p class="eyebrow">Learning catalogue</p><h2>Skills and homepage</h2></div>
+          </div>
+          <form id="admin-home-settings-form" class="admin-editor">
+            <label>Featured course
+              <select id="admin-featured-skill" name="featuredSkillId" required>
+                <option value="">Choose a course</option>
+              </select>
+            </label>
+            <label>Explore Skills button label
+              <input name="exploreSkillsLabel" maxlength="40" value="Explore skills" required />
+            </label>
+            <div class="admin-actions">
+              <button class="btn" type="submit">Save homepage settings</button>
+            </div>
+            <p class="form-status" id="admin-home-settings-status" role="status" aria-live="polite"></p>
+          </form>
+
+          <div class="admin-panel-heading">
+            <div><p class="eyebrow">Course catalogue</p><h2>Add or improve a skill</h2></div>
+          </div>
+          <form id="admin-skill-form" class="admin-editor">
+            <input name="id" type="hidden" />
+            <label>Skill ID
+              <input name="skillId" maxlength="80" pattern="[a-z0-9-]+" placeholder="data-analysis" required />
+            </label>
+            <label>Title
+              <input name="title" maxlength="120" required />
+            </label>
+            <label>Category
+              <input name="category" maxlength="60" required />
+            </label>
+            <label>Description
+              <textarea name="description" rows="3" maxlength="500" required></textarea>
+            </label>
+            <label>Course JSON
+              <textarea name="courseContent" rows="12" placeholder='{"level":"Beginner","time":"4 weeks","lessonDetails":[]}' required></textarea>
+            </label>
+            <div class="admin-actions">
+              <button class="btn" type="submit">Save skill</button>
+              <button id="admin-skill-reset" class="btn btn-secondary" type="button">Clear</button>
+            </div>
+            <p class="form-status" id="admin-skill-status" role="status" aria-live="polite"></p>
+          </form>
+          <div id="admin-catalog" class="admin-list"></div>
         </section>
 
         <section class="admin-panel" data-admin-panel="pages" hidden>

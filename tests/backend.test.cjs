@@ -8,6 +8,7 @@ const backendSource = fs.readFileSync(path.join(__dirname, "..", "js", "backend.
 
 function createBackend(client, fetchImpl = global.fetch, extraContext = {}) {
   const context = {
+    URL,
     window: {
       SKILLEX_SUPABASE_CONFIG: {
         url: "https://example.supabase.co",
@@ -73,14 +74,25 @@ test("account deletion reauthenticates, calls the protected function, and clears
 function createQueryClient(responses = {}) {
   const calls = [];
   const client = {
-    auth: {},
+    auth: {
+      async getSession() {
+        return {
+          data: { session: { access_token: "test-member-token", user: { id: "member-id" } } },
+          error: null
+        };
+      }
+    },
+    rpc(name, args) {
+      calls.push({ operation: "rpc", name, args });
+      return Promise.resolve(responses.rpc?.[name] || { data: [], error: null });
+    },
     from(table) {
       const query = {
         table,
         operation: "select",
         filters: [],
-        select(columns) {
-          calls.push({ table, operation: "select", columns });
+        select(columns, options) {
+          calls.push({ table, operation: "select", columns, options });
           return this;
         },
         eq(column, value) {
@@ -264,26 +276,35 @@ test("message loading excludes messages hidden for the current signed-in partici
   assert.deepEqual(messages.map((entry) => entry.id), ["visible"]);
 });
 
-test("message inbox hides cleared chats and exposes the current user's block state", async () => {
-  const request = {
-    id: "request-id",
-    requester_id: "member-id",
-    receiver_id: "peer-id",
-    learn_skill_id: "design",
-    teach_skill_id: "writing",
-    status: "accepted",
-    accepted_at: "2026-12-25T12:00:00Z",
-    created_at: "2026-12-25T11:00:00Z"
-  };
-  const responses = {
-    swap_requests: { select: { data: [request], error: null } },
-    profiles: { select: { data: [{ id: "peer-id", display_name: "Peer" }], error: null } },
-    swap_messages: { select: { data: [], error: null } },
-    swap_conversation_hides: { select: { data: [], error: null } },
-    swap_user_blocks: { select: { data: [{ blocked_user_id: "peer-id" }], error: null } },
-    swap_message_hides: { select: { data: [], error: null } }
-  };
-  const backend = createBackend(createQueryClient(responses).client);
+test("message inbox uses one batched database function and maps latest-message state", async () => {
+  const { client, calls } = createQueryClient({
+    rpc: {
+      get_message_inbox: {
+        data: [{
+          id: "request-id",
+          requester_id: "member-id",
+          receiver_id: "peer-id",
+          learn_skill_id: "design",
+          teach_skill_id: "writing",
+          status: "accepted",
+          accepted_at: "2026-12-25T12:00:00Z",
+          created_at: "2026-12-25T11:00:00Z",
+          peer_name: "Peer",
+          latest_message: {
+            id: "message-id",
+            sender_id: "peer-id",
+            body: "Hidden text",
+            created_at: "2026-12-25T12:05:00Z"
+          },
+          latest_message_hidden: true,
+          unread_count: 2,
+          blocked_by_me: true
+        }],
+        error: null
+      }
+    }
+  });
+  const backend = createBackend(client);
   const inbox = await backend.loadMessageInbox("member-id", [
     { id: "design", title: "Design" },
     { id: "writing", title: "Writing" }
@@ -291,13 +312,13 @@ test("message inbox hides cleared chats and exposes the current user's block sta
   assert.equal(inbox.length, 1);
   assert.equal(inbox[0].peerName, "Peer");
   assert.equal(inbox[0].blockedByMe, true);
+  assert.equal(inbox[0].latestMessage.body, "Message hidden for you.");
+  assert.equal(inbox[0].unreadCount, 2);
+  assert.equal(calls.filter((call) => call.operation === "rpc" && call.name === "get_message_inbox").length, 1);
+  assert.equal(calls.filter((call) => call.table).length, 0);
 
   const hiddenBackend = createBackend(createQueryClient({
-    ...responses,
-    swap_conversation_hides: {
-      select: { data: [{ swap_request_id: "request-id", hidden_at: "2099-01-01T00:00:00Z" }], error: null }
-    },
-    swap_user_blocks: { select: { data: [], error: null } }
+    rpc: { get_message_inbox: { data: [], error: null } }
   }).client);
   const hiddenInbox = await hiddenBackend.loadMessageInbox("member-id", [
     { id: "design", title: "Design" },
@@ -311,35 +332,54 @@ test("blocking and reporting validate input and persist scoped safety records", 
     swap_user_blocks: { insert: { data: { blocked_user_id: "peer-id" }, error: null } },
     swap_message_reports: { insert: { data: { id: "report-id" }, error: null } }
   });
-  const backend = createBackend(client);
+  const previousFetch = global.fetch;
+  let reportRequest;
+  global.fetch = async (url, options) => {
+    assert.equal(String(url), "https://skillex-hydev.netlify.app/.netlify/functions/report-message");
+    reportRequest = { url: String(url), options };
+    return {
+      ok: true,
+      status: 201,
+      async json() {
+        return { report: { id: "report-id" } };
+      }
+    };
+  };
+  const backend = createBackend(client, global.fetch);
 
-  await backend.setSwapUserBlock("member-id", "peer-id", true);
-  const report = await backend.reportSwapUser({
-    reporterId: "member-id",
-    reportedUserId: "peer-id",
-    requestId: "request-id",
-    messageId: "message-id",
-    reason: "harassment",
-    details: "  Context to review.  "
-  });
+  try {
+    await backend.setSwapUserBlock("member-id", "peer-id", true);
+    const report = await backend.reportSwapUser({
+      reporterId: "member-id",
+      reportedUserId: "peer-id",
+      requestId: "request-id",
+      messageId: "message-id",
+      reason: "harassment",
+      details: "  Context to review.  "
+    });
 
-  assert.equal(report.id, "report-id");
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.find((call) => call.table === "swap_user_blocks" && call.operation === "insert").values)), {
-    blocker_id: "member-id",
-    blocked_user_id: "peer-id"
-  });
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.find((call) => call.table === "swap_message_reports" && call.operation === "insert").values)), {
-    reporter_id: "member-id",
-    reported_user_id: "peer-id",
-    swap_request_id: "request-id",
-    message_id: "message-id",
-    reason: "harassment",
-    details: "Context to review."
-  });
-  await assert.rejects(
-    backend.reportSwapUser({ reporterId: "member-id", reportedUserId: "peer-id", requestId: "request-id", reason: "invalid" }),
-    /Choose a valid report reason/
-  );
+    assert.equal(report.id, "report-id");
+    assert.equal(reportRequest.options.headers.Authorization, "Bearer test-member-token");
+    assert.deepEqual(JSON.parse(reportRequest.options.body), {
+      reporterId: "member-id",
+      reportedUserId: "peer-id",
+      requestId: "request-id",
+      messageId: "message-id",
+      reason: "harassment",
+      details: "Context to review."
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.find((call) => call.table === "swap_user_blocks" && call.operation === "insert").values)), {
+      blocker_id: "member-id",
+      blocked_user_id: "peer-id"
+    });
+    assert.equal(calls.some((call) => call.table === "swap_message_reports"), false);
+    await assert.rejects(
+      backend.reportSwapUser({ reporterId: "member-id", reportedUserId: "peer-id", requestId: "request-id", reason: "invalid" }),
+      /Choose a valid report reason/
+    );
+  } finally {
+    global.fetch = previousFetch;
+  }
 });
 
 test("profile photos are resized and encoded as WebP before storage when browser encoding is available", async () => {
@@ -403,16 +443,18 @@ test("profile photos are resized and encoded as WebP before storage when browser
 });
 
 test("requesters can dismiss each accepted-request notification only once", async () => {
+  const firstId = "11111111-1111-4111-8111-111111111111";
+  const secondId = "22222222-2222-4222-8222-222222222222";
   const { client, calls } = createQueryClient({
-    swap_requests: { update: { data: [{ id: "request-id" }], error: null } }
+    swap_requests: { update: { data: [{ id: firstId }, { id: secondId }], error: null } }
   });
   const backend = createBackend(client);
 
-  assert.equal(await backend.markSwapAcceptanceSeen("request-id", "requester-id"), true);
+  assert.deepEqual(await backend.markSwapAcceptanceSeen([firstId, secondId], "requester-id"), [firstId, secondId]);
   const updateCall = calls.find((call) => call.operation === "update");
   assert.ok(Number.isFinite(Date.parse(updateCall.values.requester_acceptance_seen_at)));
   assert.deepEqual(JSON.parse(JSON.stringify(updateCall.filters)), [
-    ["eq", "id", "request-id"],
+    ["in", "id", [firstId, secondId]],
     ["eq", "requester_id", "requester-id"],
     ["is", "requester_acceptance_seen_at", null]
   ]);
@@ -437,11 +479,10 @@ test("missing messaging migration reports its exact setup step", async () => {
 
 test("missing message-safety migration reports a clear user-facing problem", async () => {
   const { client } = createQueryClient({
-    swap_requests: { select: { data: [], error: null } },
-    swap_conversation_hides: {
-      select: {
+    rpc: {
+      get_message_inbox: {
         data: null,
-        error: { code: "PGRST205", message: "Could not find table public.swap_conversation_hides in the schema cache" }
+        error: { code: "PGRST202", message: "Could not find the function public.get_message_inbox in the schema cache" }
       }
     }
   });
@@ -452,10 +493,10 @@ test("missing message-safety migration reports a clear user-facing problem", asy
     (error) => {
       assert.equal(
         error.message,
-        "Messaging is temporarily unavailable because safety controls are not fully set up. Please try again later."
+        "In-site messaging is not set up yet. Apply supabase/migrations/20261226190000_query_indexes_and_batch_operations.sql to the Skillex Supabase project."
       );
-      assert.match(error.cause.message, /swap_conversation_hides/);
-      assert.doesNotMatch(error.message, /20261225220000|supabase\/migrations/);
+      assert.match(error.cause.message, /get_message_inbox/);
+      assert.match(error.message, /20261226190000_query_indexes_and_batch_operations\.sql/);
       return true;
     }
   );
@@ -935,42 +976,30 @@ test("backend sends password reset links and updates passwords", async () => {
   ]);
 });
 
-test("saved skills sync only the additions and removals", async () => {
-  const { client, calls } = createQueryClient({
-    saved_skills: { select: { data: [{ skill_id: "keep" }, { skill_id: "remove" }], error: null } }
-  });
+test("saved skills sync through one authenticated replacement call", async () => {
+  const { client, calls } = createQueryClient();
   const backend = createBackend(client);
 
   await backend.replaceSavedSkills("member-1", ["keep", "add"]);
 
-  assert.ok(calls.some((call) => call.table === "saved_skills"
-    && call.operation === "delete"
-    && call.filters.some(([, column, values]) => column === "skill_id" && values.includes("remove"))));
-  assert.ok(calls.some((call) => call.table === "saved_skills"
-    && call.operation === "insert"
-    && call.values.some((row) => row.user_id === "member-1" && row.skill_id === "add")));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
+    operation: "rpc",
+    name: "replace_saved_skills",
+    args: { p_skill_ids: ["keep", "add"] }
+  }]);
 });
 
-test("imported learning progress replaces existing server progress", async () => {
-  const { client, calls } = createQueryClient({
-    learning_progress: {
-      select: { data: [{ skill_id: "keep" }, { skill_id: "remove" }], error: null },
-      delete: { data: [], error: null },
-      upsert: { data: [], error: null }
-    }
-  });
+test("imported learning progress replaces all rows with one batch call", async () => {
+  const { client, calls } = createQueryClient();
   const backend = createBackend(client);
   await backend.replaceLearningProgress("member-1", {
     keep: { completedLessons: ["Lesson"], activeLesson: "Lesson", notes: "note" }
   });
 
-  assert.ok(calls.some((call) => call.table === "learning_progress"
-    && call.operation === "delete"
-    && call.filters.some(([, column, values]) => column === "skill_id" && values.includes("remove"))));
-  assert.ok(calls.some((call) => call.table === "learning_progress"
-    && call.operation === "upsert"
-    && call.values.user_id === "member-1"
-    && call.values.skill_id === "keep"));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "replace_learning_progress");
+  assert.equal(calls[0].args.p_progress[0].skill_id, "keep");
+  assert.deepEqual(calls[0].args.p_progress[0].completed_lessons, ["Lesson"]);
 });
 
 test("curated SQL migration preserves authored course lessons", async () => {
@@ -1203,8 +1232,8 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(styles, /\.quick-nav > \.container\s*\{[^}]*background:\s*transparent;/);
   assert.match(styles, /html\.dark \.quick-nav\s*,\s*body\.dark \.quick-nav\s*\{\s*border: 0;\s*background: transparent;\s*box-shadow: none;/);
   assert.match(styles, /html\.dark \.quick-nav__links/);
-  assert.match(navigation, /linksViewport\.scrollLeft = Math\.max\(/);
-  assert.match(navigation, /setProperty\("--active-x", `\$\{activeLink\.offsetLeft\}px`\)/);
+  assert.match(navigation, /linksViewport\.classList\.remove\("has-active-indicator"\)/);
+  assert.match(navigation, /style\.setProperty\("--active-width", "0px"\)/);
   assert.match(app, /link\.getAttribute\("aria-current"\) === "page"/);
   assert.ok(styles.includes(".site-header .quick-nav__links:not(.quick-nav__menu) .quick-nav__link.active:hover"));
   assert.ok(styles.includes('quick-nav__more.has-current-page:not([aria-expanded="true"])'));
@@ -1212,11 +1241,8 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.ok(styles.includes("color-mix(in srgb, var(--surface-2) 92%, transparent);"));
   assert.ok(styles.includes("@media (prefers-reduced-motion: reduce)"));
   assert.ok(styles.includes("html.reduce-motion .site-header .quick-nav__links:not(.quick-nav__menu) .quick-nav__link.active"));
-  assert.match(styles, /\.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{\s*display:\s*block;/);
-  assert.match(styles, /left:\s*var\(--active-x, 0px\);/);
-  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{\s*display:\s*block !important;\s*left:\s*var\(--active-x, 0px\);/);
-  assert.match(styles, /background:\s*var\(--glass-glint\),\s*color-mix\(in srgb, var\(--nav-active-bg\) 42%, transparent\);/);
-  assert.match(styles, /\.quick-nav__links:not\(\.quick-nav__menu\)::before\s*\{[^}]*border-radius:\s*14px;/);
+  assert.match(styles, /\.quick-nav__links:not\(\.quick-nav__menu\)::before,[\s\S]*?display:\s*none !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\.active[\s\S]*?background:\s*transparent !important;/);
   assert.match(styles, /left 700ms cubic-bezier\(\.16, 1, \.3, 1\)/);
   assert.match(styles, /@keyframes brand-mark-trace\s*\{\s*0%, 100% \{\s*stroke-dashoffset: 1/);
   assert.match(styles, /width:\s*clamp\(16px, 4\.8vw, 20px\);/);
@@ -1347,7 +1373,7 @@ test("invalid login credentials mark both fields and clear their invalid state",
   assert.ok(!classes.has("is-invalid"));
   assert.match(app, /invalid login credentials\|invalid email or password/i);
   assert.match(app, /setLoginCredentialInvalidState\(form, true\)/);
-  assert.match(app, /if \(!form\.checkValidity\(\)\) \{[\s\S]*?input\.validity\.typeMismatch/);
+  assert.match(app, /if \(!form\.checkValidity\(\)\) \{[\s\S]*?emailInput\.validity\.typeMismatch/);
 });
 
 test("homepage visual hierarchy uses neutral course cards and readable actions", () => {
@@ -1377,6 +1403,7 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   const skeletonSource = fs.readFileSync(path.join(root, "js", "page-skeleton.js"), "utf8");
   const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
   const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
+  const homePage = fs.readFileSync(path.join(root, "index.html"), "utf8");
 
   assert.match(navigation, /const pageSkeleton = window\.SkillexPageSkeleton/);
   assert.match(navigation, /let renderedRoute = isDirectPage/);
@@ -1411,6 +1438,16 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{\s*display:\s*block !important;/);
   assert.match(styles, /\.site-header \.quick-nav__more::before\s*\{\s*display:\s*none !important;\s*content:\s*none !important;/);
   assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\[href="dashboard\.html"\] svg\s*\{\s*display:\s*block;\s*width:\s*21px;/);
+  assert.match(styles, /@media \(max-width: 399\.99px\)\s*\{[\s\S]*?grid-template-columns: minmax\(78px, auto\) minmax\(0, 1fr\);[\s\S]*?width: 28px;\s*height: 28px;/);
+  assert.match(styles, /@media \(max-width: 767\.99px\)\s*\{[\s\S]*?quick-nav__link\.active[\s\S]*?background: transparent !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{[^}]*display:\s*block !important;[^}]*content:\s*"" !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__more\s*\{[^}]*min-width: 48px;[\s\S]*?font-size: 10px;/);
+  assert.match(styles, /\.site-header \.navbar,\s*\.site-header \.navbar\.container\s*\{\s*display: grid;\s*grid-template-columns: auto minmax\(0, 1fr\);\s*grid-template-areas: "brand navigation";/);
+  assert.match(styles, /\.site-header \.nav-actions\s*\{\s*display: none !important;/);
+  assert.doesNotMatch(homePage, /home-member-access/);
+  assert.match(app, /const featuredId = window\.__SKILLEX_FEATURED_SKILL_ID/);
+  assert.match(app, /<section class="hero-preview__exchange-gate hero-preview__exchange-gate--guest" aria-label="Member access">[\s\S]*?<a href="signup\.html">Request invitation<\/a>[\s\S]*?<a href="login\.html">Log in<\/a>[\s\S]*?<\/section>/);
+  assert.match(styles, /\.home-page \.hero-card--exchange \.hero-preview__exchange-gate--guest\s*\{[^}]*border-inline-start:\s*4px solid var\(--primary\);[^}]*background:\s*color-mix/);
   assert.match(styles, /\.quick-nav__backdrop\s*\{\s*position:\s*fixed;\s*z-index:\s*999;\s*inset:\s*0;/);
   assert.doesNotMatch(styles, /quick-nav-menu-open/);
   assert.match(styles, /\.site-header \.quick-nav\.is-expanded \.quick-nav__menu\s*\{\s*position:\s*fixed;\s*top:\s*calc\(env\(safe-area-inset-top\) \+ 68px\);\s*right:\s*8px;/);
@@ -1556,8 +1593,10 @@ test("backend and connectivity errors are translated into clear user-facing guid
   const app = fs.readFileSync(path.join(__dirname, "..", "js", "script.js"), "utf8");
   const helper = app.match(/function getUserFacingError\(error, fallback\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(helper, "the app should centralize user-facing error messages");
+  const networkHelper = app.match(/function isNetworkFailure\(error\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(networkHelper, "the app should recognize network failures");
   const context = { navigator: { onLine: true }, TypeError };
-  vm.runInNewContext(`${helper}; this.getUserFacingError = getUserFacingError;`, context);
+  vm.runInNewContext(`${networkHelper}; ${helper}; this.getUserFacingError = getUserFacingError;`, context);
 
   const schemaError = Object.assign(new Error("column profile_skills.custom_skill does not exist"), { code: "42703" });
   const message = context.getUserFacingError(schemaError, "Try again.");

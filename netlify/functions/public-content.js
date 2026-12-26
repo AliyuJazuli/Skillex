@@ -48,6 +48,15 @@ exports.handler = async (event) => {
       if (!page) return response(404, { error: "No published content was found for this page." });
       return response(200, { page });
     }
+    if (resource === "settings") {
+      const query = new URLSearchParams({
+        select: "key,value",
+        key: "in.(featured_skill_id,explore_skills_label)"
+      });
+      const rows = await supabaseRequest(config, `/rest/v1/site_settings?${query}`);
+      const settings = Object.fromEntries((rows || []).map((row) => [row.key, row.value]));
+      return response(200, { settings });
+    }
     if (resource === "announcements") {
       const query = new URLSearchParams({
         select: "id,title,body,published_at",

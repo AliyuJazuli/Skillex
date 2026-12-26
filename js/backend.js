@@ -20,6 +20,8 @@ window.SkillexBackend = (() => {
         && /(accepted_at|requester_acceptance_seen_at)/i.test(message);
       const messagingSafetyRelationsMissing = (code === "42P01" || code === "PGRST205")
         && /swap_(conversation_hides|message_hides|user_blocks|message_reports)/i.test(message);
+      const batchFunctionsMissing = (code === "PGRST202" || code === "42883")
+        && /(get_message_inbox|replace_saved_skills|replace_saved_lessons|replace_learning_progress|replace_learning_state|apply_learning_changes)/i.test(message);
       if (messagingRelationMissing || messagingColumnsMissing) {
         const migrationError = new Error(
           "In-site messaging is not set up yet. Apply supabase/migrations/20261225202800_in_site_messages.sql to the Skillex Supabase project."
@@ -31,6 +33,14 @@ window.SkillexBackend = (() => {
         const migrationError = new Error(
           "Messaging is temporarily unavailable because safety controls are not fully set up. Please try again later."
         );
+        migrationError.cause = result.error;
+        throw migrationError;
+      }
+      if (batchFunctionsMissing) {
+        const inboxFunctionMissing = /get_message_inbox/i.test(message);
+        const migrationError = new Error(inboxFunctionMissing
+          ? "In-site messaging is not set up yet. Apply supabase/migrations/20261226190000_query_indexes_and_batch_operations.sql to the Skillex Supabase project."
+          : "Learning sync is not set up yet. Apply supabase/migrations/20261226190000_query_indexes_and_batch_operations.sql to the Skillex Supabase project.");
         migrationError.cause = result.error;
         throw migrationError;
       }
@@ -278,21 +288,65 @@ window.SkillexBackend = (() => {
     return { profile, emailChangePending };
   }
 
+  const courseCacheKey = "skillex-course-catalog-v1";
+  const courseCacheLifetime = 6 * 60 * 60 * 1000;
+
+  function readCourseCache() {
+    try {
+      const cached = JSON.parse(window.localStorage.getItem(courseCacheKey) || "null");
+      if (!Array.isArray(cached?.courses)
+        || !cached.courses.every((course) => course && typeof course.id === "string" && typeof course.title === "string")) {
+        return null;
+      }
+      return cached;
+    } catch (error) {
+      console.error("Could not read the saved Skillex course catalogue:", error);
+      return null;
+    }
+  }
+
+  function writeCourseCache(courses, expiresAt) {
+    try {
+      window.localStorage.setItem(courseCacheKey, JSON.stringify({ courses, expiresAt }));
+    } catch (error) {
+      console.error("Could not save the Skillex course catalogue for offline use:", error);
+    }
+  }
+
   async function loadCourses() {
-    const cached = window.__SKILLEX_COURSES_CACHE;
-    if (cached?.expiresAt > Date.now()) return cached.courses;
+    const now = Date.now();
+    const memoryCache = window.__SKILLEX_COURSES_CACHE;
+    if (memoryCache?.expiresAt > now) return memoryCache.courses;
     if (window.__SKILLEX_COURSES_PENDING) return window.__SKILLEX_COURSES_PENDING;
 
-    const promise = getClient().from("skills")
-      .select("id,title,category,description,course_content")
-      .order("title")
+    const persistentCache = readCourseCache();
+    if (persistentCache?.expiresAt > now || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      window.__SKILLEX_COURSES_CACHE = {
+        courses: persistentCache.courses,
+        expiresAt: persistentCache.expiresAt
+      };
+      return persistentCache.courses;
+    }
+
+    const promise = Promise.resolve()
+      .then(() => getClient().from("skills")
+        .select("id,title,category,description,course_content")
+        .order("title"))
       .then((result) => {
         const courses = throwIfError(result);
-        window.__SKILLEX_COURSES_CACHE = {
-          courses,
-          expiresAt: Date.now() + 60000
-        };
+        const expiresAt = Date.now() + courseCacheLifetime;
+        window.__SKILLEX_COURSES_CACHE = { courses, expiresAt };
+        writeCourseCache(courses, expiresAt);
         return courses;
+      })
+      .catch((error) => {
+        if (!persistentCache) throw error;
+        console.warn("Using the saved Skillex course catalogue because refresh failed:", error);
+        window.__SKILLEX_COURSES_CACHE = {
+          courses: persistentCache.courses,
+          expiresAt: persistentCache.expiresAt
+        };
+        return persistentCache.courses;
       })
       .finally(() => {
         window.__SKILLEX_COURSES_PENDING = null;
@@ -420,54 +474,76 @@ window.SkillexBackend = (() => {
     }, { onConflict: "user_id,skill_id" }));
   }
 
+  function normalizeProgressRows(progressBySkill) {
+    return Object.entries(progressBySkill).map(([skillId, progress]) => ({
+      skill_id: skillId,
+      completed_lessons: progress.completedLessons || [],
+      active_lesson: progress.activeLesson || null,
+      notes: progress.notes || "",
+      quiz_scores: progress.quizScores || {},
+      time_spent_seconds: progress.timeSpentSeconds || 0
+    }));
+  }
+
+  function normalizeSavedLessonRows(lessonKeys) {
+    return lessonKeys.map((key) => {
+      const separator = key.indexOf("::");
+      if (separator < 1 || separator + 2 >= key.length) {
+        throw new Error("The saved lesson list contains an invalid entry.");
+      }
+      return {
+        skill_id: key.slice(0, separator),
+        lesson_title: key.slice(separator + 2)
+      };
+    });
+  }
+
   async function replaceLearningProgress(userId, progressBySkill) {
-    const db = getClient();
-    const current = throwIfError(await db.from("learning_progress")
-      .select("skill_id")
-      .eq("user_id", userId));
-    const skillIds = Object.keys(progressBySkill);
-    const removeIds = current.map((entry) => entry.skill_id).filter((id) => !skillIds.includes(id));
-    if (removeIds.length) {
-      throwIfError(await db.from("learning_progress")
-        .delete()
-        .eq("user_id", userId)
-        .in("skill_id", removeIds));
-    }
-    for (const [skillId, progress] of Object.entries(progressBySkill)) {
-      await saveProgress(userId, skillId, progress);
-    }
+    if (!userId) throw new Error("A signed-in learner is required to save progress.");
+    return throwIfError(await getClient().rpc("replace_learning_progress", {
+      p_progress: normalizeProgressRows(progressBySkill)
+    }));
+  }
+
+  async function replaceLearningState(userId, savedSkillIds, lessonKeys, progressBySkill) {
+    if (!userId) throw new Error("A signed-in learner is required to sync learning data.");
+    return throwIfError(await getClient().rpc("replace_learning_state", {
+      p_saved_skill_ids: savedSkillIds,
+      p_lesson_keys: normalizeSavedLessonRows(lessonKeys),
+      p_progress: normalizeProgressRows(progressBySkill)
+    }));
+  }
+
+  async function applyLearningChanges(changes) {
+    return throwIfError(await getClient().rpc("apply_learning_changes", {
+      p_saved_skill_changes: changes.savedSkills || [],
+      p_lesson_changes: (changes.savedLessons || []).map((entry) => {
+        const separator = entry.key.indexOf("::");
+        if (separator < 1 || separator + 2 >= entry.key.length) {
+          throw new Error("The offline saved lesson list contains an invalid entry.");
+        }
+        return {
+          skill_id: entry.key.slice(0, separator),
+          lesson_title: entry.key.slice(separator + 2),
+          saved: entry.saved
+        };
+      }),
+      p_progress: normalizeProgressRows(changes.progress || {})
+    }));
   }
 
   async function replaceSavedSkills(userId, skillIds) {
-    const db = getClient();
-    const current = throwIfError(await db.from("saved_skills").select("skill_id").eq("user_id", userId));
-    const currentIds = current.map((entry) => entry.skill_id);
-    const removeIds = currentIds.filter((id) => !skillIds.includes(id));
-    const addIds = skillIds.filter((id) => !currentIds.includes(id));
-    if (removeIds.length) {
-      throwIfError(await db.from("saved_skills").delete().eq("user_id", userId).in("skill_id", removeIds));
-    }
-    if (addIds.length) {
-      throwIfError(await db.from("saved_skills").insert(addIds.map((skillId) => ({ user_id: userId, skill_id: skillId }))));
-    }
+    if (!userId) throw new Error("A signed-in learner is required to save skills.");
+    return throwIfError(await getClient().rpc("replace_saved_skills", {
+      p_skill_ids: skillIds
+    }));
   }
 
   async function replaceSavedLessons(userId, lessonKeys) {
-    const db = getClient();
-    const current = throwIfError(await db.from("saved_lessons").select("skill_id,lesson_title").eq("user_id", userId));
-    const currentKeys = current.map((entry) => `${entry.skill_id}::${entry.lesson_title}`);
-    const remove = current.filter((entry) => !lessonKeys.includes(`${entry.skill_id}::${entry.lesson_title}`));
-    const add = lessonKeys.filter((key) => !currentKeys.includes(key)).map((key) => {
-      const separator = key.indexOf("::");
-      return { user_id: userId, skill_id: key.slice(0, separator), lesson_title: key.slice(separator + 2) };
-    });
-    for (const entry of remove) {
-      throwIfError(await db.from("saved_lessons").delete()
-        .eq("user_id", userId)
-        .eq("skill_id", entry.skill_id)
-        .eq("lesson_title", entry.lesson_title));
-    }
-    if (add.length) throwIfError(await db.from("saved_lessons").insert(add));
+    if (!userId) throw new Error("A signed-in learner is required to save lessons.");
+    return throwIfError(await getClient().rpc("replace_saved_lessons", {
+      p_lesson_keys: normalizeSavedLessonRows(lessonKeys)
+    }));
   }
 
   async function loadMatches(userId) {
@@ -589,15 +665,17 @@ window.SkillexBackend = (() => {
       .single());
   }
 
-  async function markSwapAcceptanceSeen(requestId, requesterId) {
-    if (!requestId || !requesterId) return false;
+  async function markSwapAcceptanceSeen(requestIds, requesterId) {
+    const ids = [...new Set((Array.isArray(requestIds) ? requestIds : [requestIds])
+      .filter((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)))];
+    if (!ids.length || !requesterId) return [];
     const updated = throwIfError(await getClient().from("swap_requests")
       .update({ requester_acceptance_seen_at: new Date().toISOString() })
-      .eq("id", requestId)
+      .in("id", ids)
       .eq("requester_id", requesterId)
       .is("requester_acceptance_seen_at", null)
       .select("id"));
-    return updated.length > 0;
+    return updated.map((entry) => entry.id);
   }
 
   async function loadSwapMessages(requestId, limit = 100) {
@@ -617,55 +695,39 @@ window.SkillexBackend = (() => {
   }
 
   async function loadMessageInbox(userId, catalog) {
-    const requests = (await loadSwapRequests(userId, catalog)).filter((request) =>
-      request.acceptedAt && ["accepted", "completed", "cancelled"].includes(request.status)
-    );
-    const db = getClient();
-    const [hiddenConversations, blocks] = await Promise.all([
-      db.from("swap_conversation_hides").select("swap_request_id,hidden_at").eq("user_id", userId),
-      db.from("swap_user_blocks").select("blocked_user_id").eq("blocker_id", userId)
-    ]);
-    const hiddenAtByRequest = new Map(throwIfError(hiddenConversations)
-      .map((entry) => [entry.swap_request_id, Date.parse(entry.hidden_at)]));
-    const blockedUserIds = new Set(throwIfError(blocks).map((entry) => entry.blocked_user_id));
-    const conversations = await Promise.all(requests.map(async (request) => {
-      const [latestMessages, unreadMessages] = await Promise.all([
-        db.from("swap_messages")
-          .select("id,swap_request_id,sender_id,body,created_at,read_at")
-          .eq("swap_request_id", request.id)
-          .order("created_at", { ascending: false })
-          .limit(1),
-        db.from("swap_messages")
-          .select("id")
-          .eq("swap_request_id", request.id)
-          .neq("sender_id", userId)
-          .is("read_at", null)
-      ]);
-      const latest = throwIfError(latestMessages)[0] || null;
-      const unreadCount = throwIfError(unreadMessages).length;
-      const hiddenAt = hiddenAtByRequest.get(request.id);
-      const latestActivity = Date.parse(latest?.created_at || request.acceptedAt || request.createdAt);
-      if (Number.isFinite(hiddenAt) && latestActivity <= hiddenAt) return null;
+    if (!userId) return [];
+    const skillTitles = new Map(catalog.map((skill) => [skill.id, skill.title]));
+    const rows = throwIfError(await getClient().rpc("get_message_inbox"));
+    return rows.map((row) => {
+      const latestMessage = row.latest_message
+        ? {
+          ...row.latest_message,
+          body: row.latest_message_hidden ? "Message hidden for you." : row.latest_message.body
+        }
+        : null;
       return {
-        ...request,
-        latestMessage: latest,
-        unreadCount,
-        blockedByMe: blockedUserIds.has(request.peerId)
+        id: row.id,
+        requesterId: row.requester_id,
+        receiverId: row.receiver_id,
+        peerId: row.requester_id === userId ? row.receiver_id : row.requester_id,
+        peerName: row.peer_name || "Skillex learner",
+        learnSkill: skillTitles.get(row.learn_skill_id) || row.learn_custom_skill || row.learn_skill_id,
+        teachSkill: skillTitles.get(row.teach_skill_id) || row.teach_custom_skill || row.teach_skill_id,
+        learnSkillId: row.learn_skill_id,
+        teachSkillId: row.teach_skill_id,
+        ...(row.learn_custom_skill ? { learnCustomSkill: row.learn_custom_skill } : {}),
+        ...(row.teach_custom_skill ? { teachCustomSkill: row.teach_custom_skill } : {}),
+        message: row.message,
+        status: row.status,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        acceptedAt: row.accepted_at,
+        acceptanceSeenAt: row.requester_acceptance_seen_at,
+        latestMessage,
+        unreadCount: Number(row.unread_count) || 0,
+        blockedByMe: row.blocked_by_me
       };
-    }));
-    const latestMessageIds = conversations.flatMap((request) => request?.latestMessage?.id || []);
-    const hiddenLatestMessages = latestMessageIds.length
-      ? throwIfError(await db.from("swap_message_hides")
-        .select("message_id")
-        .in("message_id", latestMessageIds))
-      : [];
-    const hiddenLatestIds = new Set(hiddenLatestMessages.map((entry) => entry.message_id));
-    return conversations.filter(Boolean).map((request) => ({
-      ...request,
-      latestMessage: request.latestMessage && hiddenLatestIds.has(request.latestMessage.id)
-        ? { ...request.latestMessage, body: "Message hidden for you." }
-        : request.latestMessage
-    }));
+    });
   }
 
   async function sendSwapMessage(requestId, senderId, body) {
@@ -741,23 +803,48 @@ window.SkillexBackend = (() => {
       || details.length > 1000) {
       throw new Error("Choose a valid report reason and keep extra details under 1,000 characters.");
     }
-    return throwIfError(await getClient().from("swap_message_reports").insert({
-      reporter_id: report.reporterId,
-      reported_user_id: report.reportedUserId,
-      swap_request_id: report.requestId,
-      message_id: report.messageId || null,
-      reason: report.reason,
-      details: details || null
-    }).select("id").single());
+    const db = getClient();
+    const { session } = throwIfError(await db.auth.getSession());
+    if (!session?.access_token) throw new Error("Sign in before reporting a message.");
+    const origin = typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://skillex-hydev.netlify.app";
+    const endpoint = new URL("/.netlify/functions/report-message", origin).href;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${session.access_token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        reporterId: report.reporterId,
+        reportedUserId: report.reportedUserId,
+        requestId: report.requestId,
+        messageId: report.messageId || null,
+        reason: report.reason,
+        details
+      })
+    });
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error("The report service returned an invalid response.");
+    }
+    if (response.ok) return result.report || result;
+    if (result.code === "REPORT_DELIVERY_UNAVAILABLE") {
+      throw new Error("The report could not be sent. Use the Email the report link in the report form.");
+    }
+    throw new Error(result.error || "We couldn't send your report. Please try again.");
   }
 
   async function loadUnreadMessageCount(userId) {
     if (!userId) return 0;
-    const messages = throwIfError(await getClient().from("swap_messages")
-      .select("id")
+    const result = throwIfError(await getClient().from("swap_messages")
+      .select("id", { count: "exact", head: true })
       .neq("sender_id", userId)
       .is("read_at", null));
-    return messages.length;
+    return result.count || 0;
   }
 
   function subscribeToSwapMessages(requestIds, onMessage, onStatus) {
@@ -851,8 +938,10 @@ window.SkillexBackend = (() => {
     loadUserData,
     saveProgress,
     replaceLearningProgress,
+    replaceLearningState,
     replaceSavedSkills,
     replaceSavedLessons,
+    applyLearningChanges,
     loadMatches,
     rankMatches,
     loadCommunityPosts,

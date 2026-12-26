@@ -73,9 +73,19 @@
         },
         {
           label: "Check",
-          content: lessonEntry.quiz
-            ? `<section class="lesson-content-block lesson-knowledge-check"><h3>Quick knowledge check</h3><p>${escapeHTML(lessonEntry.quiz.q || "What is the main idea of this lesson?")}</p><div class="quiz-options">${lessonEntry.quiz.options.map((option, index) => `<button class="quiz-opt btn btn-secondary" type="button" data-answer="${index}">${escapeHTML(option)}</button>`).join("")}</div><p class="quiz-feedback" aria-live="polite"></p></section>`
-            : `<section class="lesson-content-block"><h3>Quick reflection</h3><p>In your own words, what is one useful idea you learned in this lesson?</p></section>`
+          content: lessonEntry.checks?.length
+            ? `<section class="lesson-content-block lesson-knowledge-check"><h3>Knowledge check</h3>${lessonEntry.checks.map((check, checkIndex) => `
+              <div class="lesson-check-item" data-check-index="${checkIndex}">
+                <p><strong>${checkIndex + 1}.</strong> ${escapeHTML(check.q)}</p>
+                <div class="quiz-options">${check.options.map((option, optionIndex) =>
+                  `<button class="quiz-opt btn btn-secondary" type="button" data-check-answer="${optionIndex}" data-correct-answer="${check.answer}">${escapeHTML(option)}</button>`
+                ).join("")}</div>
+                <p class="quiz-feedback" aria-live="polite"></p>
+                <details class="lesson-extra"><summary>Explanation</summary><p>${escapeHTML(check.explanation || "")}</p></details>
+              </div>`).join("")}</section>`
+            : lessonEntry.quiz
+              ? `<section class="lesson-content-block lesson-knowledge-check"><h3>Quick knowledge check</h3><p>${escapeHTML(lessonEntry.quiz.q || "What is the main idea of this lesson?")}</p><div class="quiz-options">${lessonEntry.quiz.options.map((option, index) => `<button class="quiz-opt btn btn-secondary" type="button" data-answer="${index}">${escapeHTML(option)}</button>`).join("")}</div><p class="quiz-feedback" aria-live="polite"></p></section>`
+              : `<section class="lesson-content-block"><h3>Quick reflection</h3><p>In your own words, what is one useful idea you learned in this lesson?</p></section>`
         },
         {
           label: "Finish",
@@ -182,12 +192,21 @@
 
       lessonView.querySelectorAll(".quiz-opt").forEach((button) => {
         button.addEventListener("click", () => {
-          const selected = Number(button.dataset.answer);
-          const correct = lessonEntry.quiz?.answer;
-          lessonView.querySelectorAll(".quiz-opt").forEach((option) => option.classList.remove("selected", "is-correct", "is-wrong"));
+          const selected = button.dataset.checkAnswer === undefined
+            ? Number(button.dataset.answer)
+            : Number(button.dataset.checkAnswer);
+          const correct = button.dataset.correctAnswer === undefined
+            ? lessonEntry.quiz?.answer
+            : Number(button.dataset.correctAnswer);
+          const checkItem = button.closest(".lesson-check-item");
+          const optionButtons = checkItem?.querySelectorAll(".quiz-opt")
+            || button.parentElement?.querySelectorAll(".quiz-opt")
+            || [];
+          optionButtons.forEach((option) => option.classList.remove("selected", "is-correct", "is-wrong"));
           button.classList.add(selected === correct ? "is-correct" : "is-wrong");
-          const feedback = lessonView.querySelector(".quiz-feedback");
-          if (feedback) feedback.textContent = selected === correct ? "Correct — great job." : "Not quite. Review the example, then try again.";
+          const feedback = checkItem?.querySelector(".quiz-feedback")
+            || button.closest(".lesson-knowledge-check")?.querySelector(".quiz-feedback");
+          if (feedback) feedback.textContent = selected === correct ? "Correct - great job." : "Not quite. Review the example, then try again.";
           saveSkillProgress(skill.id, {
             quizScores: { ...(getSkillProgress(skill.id).quizScores || {}), [lessonEntry.title]: selected === correct }
           });

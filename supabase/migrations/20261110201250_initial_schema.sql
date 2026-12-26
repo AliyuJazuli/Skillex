@@ -7,6 +7,8 @@ create table public.skills (
 
 insert into public.skills (id, title, category, description) values
   ('html-css', 'HTML & CSS', 'Development', 'Build reliable, modern web layouts and ship polished pages that work across devices.'),
+  ('business-strategies', 'Business Strategies', 'Business', 'Turn opportunities into practical plans by defining a customer, testing assumptions, and measuring results.'),
+  ('self-improvement', 'Self Improvement', 'Personal Growth', 'Build habits, reflect with intention, and use measurable routines to improve study, work, and wellbeing.'),
   ('javascript', 'JavaScript', 'Development', 'Learn interactive logic, websites, and small apps.'),
   ('python', 'Python', 'Development', 'Practice coding fundamentals and automation projects.'),
   ('ai-automation', 'AI Automation', 'AI', 'Use AI tools to simplify repetitive tasks and workflows.'),

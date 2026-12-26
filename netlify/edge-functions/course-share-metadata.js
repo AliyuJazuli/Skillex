@@ -33,9 +33,9 @@ const courses = {
     title: "Photography",
     description: "Develop a professional eye for light, framing, and storytelling through real-world shooting exercises."
   },
-  mathematics: {
-    title: "Mathematics",
-    description: "Strengthen problem solving with clear methods and peer explanation."
+  "social-media-clipping": {
+    title: "Social Media Video Clipping",
+    description: "Turn long-form videos into engaging, branded short clips for TikTok, Reels, Shorts, and LinkedIn."
   },
   "public-speaking": {
     title: "Public Speaking",
@@ -45,13 +45,13 @@ const courses = {
     title: "Video Editing",
     description: "Plan, cut, refine, and publish compelling short videos."
   },
-  html: {
-    title: "HTML",
-    description: "Learn the semantic structure that makes every web page readable and accessible."
+  "business-strategies": {
+    title: "Business Strategies",
+    description: "Turn customer problems into clear strategies, testable offers, and measurable business decisions."
   },
-  css: {
-    title: "CSS",
-    description: "Style pages with modern layouts, responsive design, and purposeful motion."
+  "self-improvement": {
+    title: "Self Improvement",
+    description: "Build sustainable habits, review progress, and improve study, work, and wellbeing through deliberate routines."
   },
   kotlin: {
     title: "Kotlin",
@@ -112,12 +112,12 @@ export default async function courseShareMetadata(request, context) {
     ["property", "og:image:type", "image/png"],
     ["property", "og:image:width", "1200"],
     ["property", "og:image:height", "630"],
-    ["property", "og:image:alt", "Skillex — learn practical skills and exchange knowledge with peers."],
+    ["property", "og:image:alt", "Skillex - learn practical skills and exchange knowledge with peers."],
     ["name", "twitter:card", "summary_large_image"],
     ["name", "twitter:title", pageTitle],
     ["name", "twitter:description", description],
     ["name", "twitter:image", shareImage],
-    ["name", "twitter:image:alt", "Skillex — learn practical skills and exchange knowledge with peers."]
+    ["name", "twitter:image:alt", "Skillex - learn practical skills and exchange knowledge with peers."]
   ].forEach(([attribute, name, value]) => {
     html = replaceMeta(html, attribute, name, value);
   });

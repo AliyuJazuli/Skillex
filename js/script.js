@@ -20,7 +20,8 @@ const STORAGE_KEYS = {
   timeSpent: "skillswap-time-spent",
   swapRequests: "skillswap-swap-requests",
   swapNotifications: "skillex-swap-notifications",
-  communities: "skillswap-communities"
+  communities: "skillswap-communities",
+  pendingLearningSync: "skillex-pending-learning-sync"
 };
 const ACCESS_REQUEST_STORAGE_KEY = "skillex-access-request";
 const ACCESS_REQUEST_EMAIL_KEY = "skillex-access-request-email";
@@ -79,8 +80,7 @@ function getUserFacingError(error, fallback) {
   const errorDetails = `${error?.message || ""} ${error?.details || ""} ${error?.hint || ""} ${error?.constraint || ""}`.toLowerCase();
   const code = String(error?.code || "");
   const status = Number(error?.status || error?.statusCode) || 0;
-  const networkFailure = error instanceof TypeError
-    || /failed to fetch|networkerror|network request failed|load failed/i.test(message);
+  const networkFailure = isNetworkFailure(error);
   const safeMessagePatterns = [
     /^choose a password/,
     /^the new passwords do not match/,
@@ -94,6 +94,7 @@ function getUserFacingError(error, fallback) {
     /^the backup contains invalid/,
     /^this custom skill/,
     /^in-site messaging is not set up yet/,
+    /^learning sync is not set up yet/,
     /^messaging is temporarily unavailable because safety controls are not fully set up/,
     /^write a message before sending it/,
     /^messages must be 2,000 characters or fewer/,
@@ -190,11 +191,127 @@ function reportBackendError(error, operation) {
   showBackendStatus(getUserFacingError(error, `We couldn't ${operation}. Please try again.`));
 }
 
-function persistForCurrentUser(task, operation) {
-  const user = getCurrentUser();
-  if (!backend?.isConfigured || !user?.id) return;
-  Promise.resolve().then(() => task(user)).catch((error) => reportBackendError(error, operation));
+function isNetworkFailure(error) {
+  const message = String(error?.message || "");
+  return error instanceof TypeError
+    || /failed to fetch|networkerror|network request failed|load failed/i.test(message);
 }
+
+function getPendingLearningSync() {
+  const pending = readStorage(STORAGE_KEYS.pendingLearningSync, {});
+  return pending && typeof pending === "object" && !Array.isArray(pending) ? pending : {};
+}
+
+function savePendingLearningSync(pending) {
+  try {
+    writeStorage(STORAGE_KEYS.pendingLearningSync, pending);
+  } catch (error) {
+    console.error("Could not save offline learning changes:", error);
+    showBackendStatus("This change is on screen but could not be saved for offline sync. Keep this page open and reconnect before leaving.");
+  }
+}
+
+function queueLearningChange(userId, change) {
+  const pending = getPendingLearningSync();
+  const userChanges = pending[userId] || { savedSkills: {}, savedLessons: {}, progress: {} };
+  if (change.type === "savedSkills") {
+    Object.assign(userChanges.savedSkills, change.entries);
+  } else if (change.type === "savedLessons") {
+    Object.assign(userChanges.savedLessons, change.entries);
+  } else if (change.type === "progress") {
+    userChanges.progress[change.skillId] = change.progress;
+  }
+  pending[userId] = userChanges;
+  savePendingLearningSync(pending);
+}
+
+function showOfflineLearningSaved() {
+  showBackendStatus("You're offline. Your learning changes are saved on this device and will sync when you're back online.");
+}
+
+function persistForCurrentUser(task, operation, offlineChange) {
+  const user = getCurrentUser();
+  if (!user?.id) return Promise.resolve();
+  if (!backend?.isConfigured || navigator.onLine === false) {
+    if (offlineChange) {
+      queueLearningChange(user.id, offlineChange);
+      showOfflineLearningSaved();
+    }
+    return Promise.resolve();
+  }
+  return Promise.resolve().then(() => task(user)).catch((error) => {
+    if (offlineChange && isNetworkFailure(error)) {
+      queueLearningChange(user.id, offlineChange);
+      showOfflineLearningSaved();
+      return;
+    }
+    reportBackendError(error, operation);
+  });
+}
+
+function renderOfflineIndicator() {
+  let indicator = document.getElementById("skillex-offline-status");
+  if (navigator.onLine !== false) {
+    indicator?.remove();
+    return;
+  }
+  if (!indicator) {
+    indicator = document.createElement("div");
+    indicator.id = "skillex-offline-status";
+    indicator.className = "skillex-offline-status";
+    indicator.setAttribute("role", "status");
+    indicator.setAttribute("aria-live", "polite");
+    document.body.prepend(indicator);
+  }
+  indicator.textContent = "You're offline. Saved courses and on-device learning are available; account actions need a connection.";
+}
+
+async function syncOfflineLearningChanges() {
+  const user = getCurrentUser();
+  if (!user?.id || !backend?.isConfigured || navigator.onLine === false) return;
+  const pending = getPendingLearningSync();
+  const rawChanges = pending[user.id];
+  if (!rawChanges || typeof rawChanges !== "object") return;
+  const changes = {
+    savedSkills: rawChanges.savedSkills && typeof rawChanges.savedSkills === "object" ? rawChanges.savedSkills : {},
+    savedLessons: rawChanges.savedLessons && typeof rawChanges.savedLessons === "object" ? rawChanges.savedLessons : {},
+    progress: rawChanges.progress && typeof rawChanges.progress === "object" ? rawChanges.progress : {}
+  };
+  if (!Object.values(changes).some((group) => Object.keys(group).length)) return;
+
+  delete pending[user.id];
+  savePendingLearningSync(pending);
+  const normalized = {
+    savedSkills: Object.entries(changes.savedSkills).map(([skill_id, saved]) => ({ skill_id, saved })),
+    savedLessons: Object.entries(changes.savedLessons).map(([key, saved]) => ({ key, saved })),
+    progress: changes.progress
+  };
+  try {
+    await backend.applyLearningChanges(normalized);
+    showToast("Your offline learning changes are synced.", "success");
+  } catch (error) {
+    const currentPending = getPendingLearningSync();
+    const current = currentPending[user.id] || { savedSkills: {}, savedLessons: {}, progress: {} };
+    currentPending[user.id] = {
+      savedSkills: { ...changes.savedSkills, ...current.savedSkills },
+      savedLessons: { ...changes.savedLessons, ...current.savedLessons },
+      progress: { ...changes.progress, ...current.progress }
+    };
+    savePendingLearningSync(currentPending);
+    if (isNetworkFailure(error) || navigator.onLine === false) {
+      showOfflineLearningSaved();
+      return;
+    }
+    reportBackendError(error, "sync offline learning changes");
+  }
+}
+
+window.addEventListener("offline", renderOfflineIndicator);
+window.addEventListener("online", () => {
+  renderOfflineIndicator();
+  syncOfflineLearningChanges();
+});
+renderOfflineIndicator();
 
 const skillCatalog = [
   {
@@ -245,13 +362,13 @@ const skillCatalog = [
         introduction: "This lesson introduces what HTML is and how it forms the skeleton of every webpage.",
         why: "HTML is the language browsers use to display content. Learning it lets you create meaningful, accessible web pages.",
         simpleExplanation: "HTML uses tags like <html>, <head>, and <body> to organize content; tags wrap content to give it meaning.",
-        analogy: "Think of HTML as the frame of a house — it gives the rooms and walls where furniture (content) will go.",
+        analogy: "Think of HTML as the frame of a house - it gives the rooms and walls where furniture (content) will go.",
         visual: "A simple page structure: \n<!doctype html>\n<html>\n  <head>...</head>\n  <body>...</body>\n</html>",
         explanation: "HTML stands for HyperText Markup Language. Elements are written with angled brackets like <tag>content</tag>. Attributes add extra information to elements, e.g., <img src=\"image.jpg\" alt=\"...\">.",
         examples: "Example: <h1>Welcome</h1> creates a top-level heading. <p>This is a paragraph.</p> creates body text.",
         interactive: "Try creating a small HTML file with a heading, a paragraph, and an image. Use the live preview to see changes instantly.",
         commonMistakes: ["Forgetting to close tags", "Using <div> for everything instead of semantic elements", "Missing alt on images"],
-        memoryAid: "Remember: Tags wrap content — start tag, content, end tag. Headings use h1..h6.",
+        memoryAid: "Remember: Tags wrap content - start tag, content, end tag. Headings use h1..h6.",
         exercises: [
           "Create a new HTML file and add a title and one paragraph.",
           "Add an image with an appropriate alt attribute.",
@@ -273,7 +390,7 @@ const skillCatalog = [
         introduction: "Learn the precise syntax rules that make HTML valid and reliable across browsers.",
         why: "Correct syntax ensures browsers render your content consistently and helps screen readers and search engines.",
         simpleExplanation: "Elements use a start tag (<tag>), content, and an end tag (</tag>); some elements are self-closing like <img>.",
-        analogy: "Think of tags as containers — some hold content, others are single objects like images.",
+        analogy: "Think of tags as containers - some hold content, others are single objects like images.",
         visual: "<div>\n  <p>Paragraph inside a div</p>\n</div>",
         explanation: "Nesting must be correct: open a tag, add content, and close in reverse order. Attributes are key-value pairs inside the start tag.",
         examples: "<a href=\"https://example.com\">Link</a> sets an href attribute. <img src=\"x.jpg\" alt=\"...\"> shows an image.",
@@ -304,7 +421,7 @@ const skillCatalog = [
         analogy: "Headings are chapter titles in a book; paragraphs are the sentences and paragraphs inside that chapter.",
         visual: "<h1>Main title</h1>\n<h2>Section title</h2>\n<p>Supporting text here.</p>",
         explanation: "Avoid skipping heading levels for visual reasons alone; keep semantic order. Paragraphs can contain inline elements like <strong> and <a>.",
-        examples: "Good: <h1>Site</h1><h2>About</h2><p>Contact info.</p> — Bad: using <div> styled as headings.",
+        examples: "Good: <h1>Site</h1><h2>About</h2><p>Contact info.</p> - Bad: using <div> styled as headings.",
         interactive: "Refactor a messy HTML file by replacing styled divs with real heading tags and paragraphs; compare accessibility with a screen reader tool.",
         commonMistakes: ["Using headings purely for visual size", "Skipping h1 or using multiple h1s incorrectly", "Putting block elements inside <p> tags"],
         memoryAid: "One main title (<h1>), then descending levels like an outline.",
@@ -335,7 +452,7 @@ const skillCatalog = [
         examples: "<a href=\"https://developer.mozilla.org\" target=\"_blank\" rel=\"noopener\">MDN Docs</a> opens in a new tab safely with rel=\"noopener\".",
         interactive: "Build a simple nav bar with three links, then a numbered list of steps for a recipe or tutorial.",
         commonMistakes: ["Forgetting rel=\"noopener\" with target=\"_blank\"", "Using <li> outside a <ul>/<ol>", "Linking with # and forgetting to set a real href"],
-        memoryAid: "Lists group, links connect — ul/ol wrap li, a wraps clickable content.",
+        memoryAid: "Lists group, links connect - ul/ol wrap li, a wraps clickable content.",
         exercises: ["Build a 4-item navigation menu using ul/li/a.", "Create a numbered list of 5 steps for any process.", "Add an internal link that jumps to a section using an id and #anchor."],
         quiz: { q: "Which tag creates a numbered list?", options: ["<ul>", "<ol>", "<li>", "<nav>"], answer: 1 },
         miniProject: "Build a simple site footer with a link list to Home, Browse, and Contact pages.",
@@ -355,7 +472,7 @@ const skillCatalog = [
         examples: "<video controls src=\"demo.mp4\"></video> adds a video with built-in play controls.",
         interactive: "Add three images to a page with meaningful alt text, then test how it reads with a screen reader or browser accessibility tool.",
         commonMistakes: ["Leaving alt attributes empty on meaningful images", "Using huge unoptimized image files", "Forgetting width/height causing layout shift"],
-        memoryAid: "Every image tells someone what it shows — write the alt text like a caption.",
+        memoryAid: "Every image tells someone what it shows - write the alt text like a caption.",
         exercises: ["Add an image with descriptive alt text.", "Embed a video with controls.", "Compress an oversized image before using it."],
         quiz: { q: "What does the alt attribute do?", options: ["Sets image width", "Describes the image for accessibility", "Changes the file format", "Adds a border"], answer: 1 },
         miniProject: "Build a small gallery section with three images, proper alt text, and captions using <figure> and <figcaption>.",
@@ -406,10 +523,10 @@ const skillCatalog = [
       {
         title: "Typography",
         description: "Improve readability with well-chosen fonts, spacing, and hierarchy.",
-        introduction: "Typography controls how text looks and reads — font choice, size, spacing, and weight all affect comprehension.",
+        introduction: "Typography controls how text looks and reads - font choice, size, spacing, and weight all affect comprehension.",
         why: "Most of the web is text; strong typography makes the difference between a page people read and one they skim past.",
         simpleExplanation: "Set font-family, font-size, line-height, and font-weight to control how text looks and feels.",
-        analogy: "Typography is like tone of voice in writing — the same words feel different depending on how they're presented.",
+        analogy: "Typography is like tone of voice in writing - the same words feel different depending on how they're presented.",
         visual: "body {\n  font-family: 'Poppins', sans-serif;\n  font-size: 16px;\n  line-height: 1.6;\n}\nh1 { font-weight: 700; font-size: 2.5rem; }",
         explanation: "Use rem units for scalable sizing, keep line-height around 1.5-1.7 for body text, and limit yourself to 1-2 font families per page for consistency.",
         examples: "@import url('https://fonts.googleapis.com/css2?family=Poppins&display=swap'); loads a web font before using it in font-family.",
@@ -419,14 +536,14 @@ const skillCatalog = [
         exercises: ["Set a readable font-size and line-height for a paragraph.", "Create a heading scale (h1 through h3) with clear size differences.", "Limit a page to two font families and justify the choice."],
         quiz: { q: "Which CSS property most affects how easy paragraphs are to read?", options: ["color", "line-height", "text-decoration", "cursor"], answer: 1 },
         miniProject: "Restyle a plain article with a proper type scale, comfortable line-height, and a Google Font.",
-        summary: "Good typography — size, spacing, and font choice — is one of the highest-leverage design decisions you can make.",
+        summary: "Good typography - size, spacing, and font choice - is one of the highest-leverage design decisions you can make.",
         revision: "Review any page for line length, line-height, and heading hierarchy before shipping it.",
         nextLesson: "The Box Model"
       },
       {
         title: "The Box Model",
         description: "Control spacing, borders, and layout behavior with confidence.",
-        introduction: "Every HTML element is a box made of content, padding, border, and margin — understanding this explains most layout bugs.",
+        introduction: "Every HTML element is a box made of content, padding, border, and margin - understanding this explains most layout bugs.",
         why: "Spacing issues (things too close together, too far apart, or overflowing) almost always trace back to box model confusion.",
         simpleExplanation: "Content sits inside padding, padding sits inside the border, and margin is the space outside the border to other elements.",
         analogy: "Think of a framed photo: the photo is content, the mat around it is padding, the frame is the border, and the space to the next frame on the wall is margin.",
@@ -435,11 +552,11 @@ const skillCatalog = [
         examples: "* { box-sizing: border-box; } at the top of a stylesheet applies predictable sizing to everything.",
         interactive: "Add padding and a border to a box with a fixed width and watch it overflow, then fix it with box-sizing: border-box.",
         commonMistakes: ["Forgetting box-sizing: border-box and getting unexpected overflow", "Confusing margin (outside) with padding (inside)", "Using margin when padding was needed, or vice versa"],
-        memoryAid: "Content, padding, border, margin — inside out, like layers of an onion.",
+        memoryAid: "Content, padding, border, margin - inside out, like layers of an onion.",
         exercises: ["Build a card with padding and a border, then add box-sizing: border-box.", "Create two boxes side by side and control the gap using margin.", "Fix an overflowing box caused by ignoring box-sizing."],
         quiz: { q: "What does box-sizing: border-box include in the element's width?", options: ["Only content", "Content and padding and border", "Only margin", "Nothing, it's visual only"], answer: 1 },
         miniProject: "Build three stacked cards with consistent padding, border, and spacing using the box model correctly.",
-        summary: "The box model — content, padding, border, margin — governs spacing for every element on the page.",
+        summary: "The box model - content, padding, border, margin - governs spacing for every element on the page.",
         revision: "Start every stylesheet with a border-box reset to avoid sizing surprises.",
         nextLesson: "Flexbox and Grid"
       },
@@ -447,19 +564,19 @@ const skillCatalog = [
         title: "Flexbox and Grid",
         description: "Arrange content into modern layouts that adapt across screen sizes.",
         introduction: "Flexbox and CSS Grid are the two modern layout systems that replaced old float-based hacks.",
-        why: "Nearly every real layout — nav bars, cards, page grids — is built with flexbox or grid today.",
+        why: "Nearly every real layout - nav bars, cards, page grids - is built with flexbox or grid today.",
         simpleExplanation: "Flexbox arranges items in a single row or column; Grid arranges items in rows and columns at the same time.",
         analogy: "Flexbox is like lining people up in a queue; Grid is like seating them in a table with rows and columns.",
         visual: ".row { display: flex; gap: 1rem; align-items: center; }\n.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem; }",
         explanation: "Use flexbox for one-dimensional layouts (a nav bar, a row of buttons) with justify-content and align-items to control positioning. Use grid for two-dimensional layouts (a photo gallery, a dashboard) with grid-template-columns to define the structure.",
         examples: "display: flex; justify-content: space-between; spreads items to the edges, common for header nav bars.",
-        interactive: "Build the same three-card layout twice — once with flexbox, once with grid — and compare how each one behaves when the window resizes.",
+        interactive: "Build the same three-card layout twice - once with flexbox, once with grid - and compare how each one behaves when the window resizes.",
         commonMistakes: ["Reaching for grid when flexbox (simpler) would do", "Forgetting gap and using margins on every child instead", "Not setting flex-wrap, causing items to overflow on small screens"],
         memoryAid: "One line, one direction → flexbox. Rows and columns together → grid.",
         exercises: ["Build a nav bar with flexbox using justify-content: space-between.", "Build a 3-column card grid using CSS Grid.", "Add flex-wrap so a flex row stacks on narrow screens."],
         quiz: { q: "Which layout system is best for a simple row of nav links?", options: ["Flexbox", "Grid", "Floats", "Tables"], answer: 0 },
         miniProject: "Recreate a pricing page with three plan cards laid out using CSS Grid, each card's contents arranged with flexbox.",
-        summary: "Flexbox handles one-dimensional layout, Grid handles two-dimensional layout — most pages use both together.",
+        summary: "Flexbox handles one-dimensional layout, Grid handles two-dimensional layout - most pages use both together.",
         revision: "Ask yourself: one direction or a full grid? That decides flexbox vs grid.",
         nextLesson: "Responsive Design"
       },
@@ -469,13 +586,13 @@ const skillCatalog = [
         introduction: "Responsive design means a single page adapts cleanly to any screen size instead of breaking on mobile.",
         why: "Most visitors browse on a phone first, so a page that only works on desktop loses the majority of its audience.",
         simpleExplanation: "Use flexible units (%, rem, fr) and @media queries to change layout at different screen widths.",
-        analogy: "Think of water taking the shape of whatever container it's poured into — a responsive layout reflows to fit the screen.",
+        analogy: "Think of water taking the shape of whatever container it's poured into - a responsive layout reflows to fit the screen.",
         visual: "@media (max-width: 600px) {\n  .hero-grid { grid-template-columns: 1fr; }\n}",
         explanation: "Start by designing for mobile first, then add complexity for larger screens with min-width media queries. Always include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> in the head, or mobile browsers will render the page zoomed out.",
         examples: "grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); creates a grid that automatically reflows without any media query.",
         interactive: "Resize the browser window on an existing layout and note exactly where it breaks, then add a media query to fix it.",
         commonMistakes: ["Forgetting the viewport meta tag", "Designing desktop-first and bolting mobile on as an afterthought", "Using fixed pixel widths that don't shrink"],
-        memoryAid: "Design small screen first, then widen — not the other way around.",
+        memoryAid: "Design small screen first, then widen - not the other way around.",
         exercises: ["Add a media query that stacks a two-column layout on screens under 600px.", "Replace a fixed-width container with a responsive max-width and percentage width.", "Test a page at 375px, 768px, and 1440px widths."],
         quiz: { q: "What does the viewport meta tag control?", options: ["Page title", "How the page scales on mobile browsers", "Font size only", "Image compression"], answer: 1 },
         miniProject: "Take an existing desktop layout and add breakpoints so it looks polished at 375px, 768px, and 1200px.",
@@ -486,12 +603,12 @@ const skillCatalog = [
       {
         title: "Forms and Inputs",
         description: "Build accessible forms that look polished and work reliably.",
-        introduction: "Forms are how users send you information — signups, contact messages, search — so they need to be clear and accessible.",
+        introduction: "Forms are how users send you information - signups, contact messages, search - so they need to be clear and accessible.",
         why: "A confusing or inaccessible form is the single biggest reason people abandon a page before converting.",
         simpleExplanation: "Wrap inputs in a <form>, label every field with <label>, and use the right input type for the data.",
-        analogy: "A form is a conversation — each label is a clear question, and each input is where the answer goes.",
+        analogy: "A form is a conversation - each label is a clear question, and each input is where the answer goes.",
         visual: "<form>\n  <label for=\"email\">Email</label>\n  <input type=\"email\" id=\"email\" name=\"email\" required>\n  <button type=\"submit\">Send</button>\n</form>",
-        explanation: "Always connect <label for=\"id\"> to an input's id — this lets clicking the label focus the input and helps screen readers. Use type=\"email\", type=\"tel\", etc. so mobile keyboards adapt, and use required for basic built-in validation.",
+        explanation: "Always connect <label for=\"id\"> to an input's id - this lets clicking the label focus the input and helps screen readers. Use type=\"email\", type=\"tel\", etc. so mobile keyboards adapt, and use required for basic built-in validation.",
         examples: "<textarea name=\"message\" rows=\"5\" required></textarea> is the right element for a multi-line message field.",
         interactive: "Build a small contact form with name, email, and message fields, each properly labeled, and test tabbing through it with the keyboard only.",
         commonMistakes: ["Using placeholder text instead of a real <label>", "Missing the name attribute so the field doesn't submit", "Not marking required fields, so users don't know what's missing"],
@@ -509,9 +626,9 @@ const skillCatalog = [
         introduction: "Semantic HTML uses tags that describe what content actually is, not just how it looks.",
         why: "Search engines rank semantic pages better, and screen reader users rely on real landmarks like <nav> and <main> to navigate quickly.",
         simpleExplanation: "Use <header>, <nav>, <main>, <article>, <section>, and <footer> instead of generic <div> for everything.",
-        analogy: "A semantic page is like a labeled filing cabinet instead of one big unlabeled box — everyone can find what they need faster.",
+        analogy: "A semantic page is like a labeled filing cabinet instead of one big unlabeled box - everyone can find what they need faster.",
         visual: "<body>\n  <header>...</header>\n  <nav>...</nav>\n  <main>\n    <article>...</article>\n  </main>\n  <footer>...</footer>\n</body>",
-        explanation: "Reach for a semantic tag first; only use <div> or <span> when no semantic element fits. <button> should be used for actions and <a> for navigation — never a styled <div> pretending to be clickable, since it breaks keyboard and screen reader support.",
+        explanation: "Reach for a semantic tag first; only use <div> or <span> when no semantic element fits. <button> should be used for actions and <a> for navigation - never a styled <div> pretending to be clickable, since it breaks keyboard and screen reader support.",
         examples: "<button onclick=\"submitForm()\">Submit</button> is keyboard-accessible by default; a <div onclick=\"...\"> is not, unless you add extra work to fix it.",
         interactive: "Take a page built entirely from <div>s and refactor it into header, nav, main, and footer.",
         commonMistakes: ["Using <div> for buttons and links", "Wrapping the whole page in one giant <div> instead of landmarks", "Using <section> without a heading inside it"],
@@ -527,12 +644,12 @@ const skillCatalog = [
         title: "Mini Project",
         description: "Create a landing page with a hero, benefits section, and clear calls to action.",
         introduction: "This project pulls together everything from the course so far into one real landing page.",
-        why: "Building a full page — not just isolated exercises — is what actually cements HTML and CSS skills.",
+        why: "Building a full page - not just isolated exercises - is what actually cements HTML and CSS skills.",
         simpleExplanation: "You'll build a hero section, a benefits/features section, and a call-to-action, all responsive and semantic.",
-        analogy: "Think of this like a dress rehearsal before the final show — everything you've learned, performed together.",
+        analogy: "Think of this like a dress rehearsal before the final show - everything you've learned, performed together.",
         visual: "<header>...</header>\n<main>\n  <section class=\"hero\">...</section>\n  <section class=\"features\">...</section>\n  <section class=\"cta\">...</section>\n</main>\n<footer>...</footer>",
         explanation: "Set up your files first: index.html, and a css/style.css. Start with mobile layout, add flexbox/grid for the features section, and use real semantic tags throughout. Recommended tools: VS Code as your editor, and the free 'Live Server' VS Code extension so the page auto-refreshes as you save.",
-        examples: "A hero needs a heading, a short supporting paragraph, and one clear button (e.g. \"Get Started\") — avoid competing calls to action.",
+        examples: "A hero needs a heading, a short supporting paragraph, and one clear button (e.g. \"Get Started\") - avoid competing calls to action.",
         interactive: "Sketch your layout on paper first (hero, 3 features, CTA), then build it section by section, checking mobile width as you go.",
         commonMistakes: ["Starting with desktop layout and retrofitting mobile", "Too many competing buttons instead of one clear action", "Skipping alt text and labels under time pressure"],
         memoryAid: "Structure first (semantic HTML), then style (CSS), then respond (media queries).",
@@ -547,19 +664,19 @@ const skillCatalog = [
         title: "Final Project",
         description: "Ship a complete portfolio-style webpage using the full course roadmap.",
         introduction: "This is your capstone: a complete, polished, portfolio-ready page you can actually publish and share.",
-        why: "A finished, live project is the strongest proof of your skills — stronger than any certificate.",
+        why: "A finished, live project is the strongest proof of your skills - stronger than any certificate.",
         simpleExplanation: "Build a multi-section personal portfolio page and publish it for free so it has a real URL.",
         analogy: "This is the difference between practicing scales and playing a full song for an audience.",
         visual: "index.html + css/style.css + optional js/script.js, deployed to a free static host.",
-        explanation: "Include an intro/hero, an about or skills section, a projects or work section, and a contact section with a real mailto: link or contact form. To publish for free: create a GitHub account, push your project to a repository, and enable GitHub Pages in the repo settings — or drag-and-drop the folder into Netlify Drop for an instant live link.",
+        explanation: "Include an intro/hero, an about or skills section, a projects or work section, and a contact section with a real mailto: link or contact form. To publish for free: create a GitHub account, push your project to a repository, and enable GitHub Pages in the repo settings - or drag-and-drop the folder into Netlify Drop for an instant live link.",
         examples: "A strong portfolio hero includes your name, a one-line description of what you do, and a photo or simple illustration.",
-        interactive: "Once built, share your live link and ask two people to try it on their phone — note anything that feels confusing or broken.",
+        interactive: "Once built, share your live link and ask two people to try it on their phone - note anything that feels confusing or broken.",
         commonMistakes: ["Publishing without testing on a real phone", "Forgetting a working contact method", "No clear next step for a visitor (like a resume link or contact button)"],
-        memoryAid: "Build it, test it on mobile, then ship it — a project isn't done until it's live.",
+        memoryAid: "Build it, test it on mobile, then ship it - a project isn't done until it's live.",
         exercises: ["Write your portfolio content (bio, 3 project blurbs) before touching CSS.", "Build and style all sections responsively.", "Deploy the finished page with GitHub Pages or Netlify."],
         quiz: { q: "What's a free way to publish a static HTML site?", options: ["It's impossible without a paid server", "GitHub Pages or Netlify", "Only through a domain registrar", "Email attachment"], answer: 1 },
         miniProject: "Publish your finished portfolio page to a live URL and share it in your Skillex profile.",
-        summary: "A published, working portfolio page is the real-world outcome of this course — not just a local file.",
+        summary: "A published, working portfolio page is the real-world outcome of this course - not just a local file.",
         revision: "Revisit this project every few months and update it as your skills grow.",
         nextLesson: ""
       },
@@ -637,7 +754,7 @@ const skillCatalog = [
         introduction: "Data comes in different forms, and JavaScript needs to recognize each one.",
         why: "You need the right data type to perform the right operations safely.",
         simpleExplanation: "A string is text, a number is numeric, and a boolean is true or false.",
-        analogy: "Different boxes are used for different items — one for books, one for tools, one for fruit.",
+        analogy: "Different boxes are used for different items - one for books, one for tools, one for fruit.",
         visual: "const title = 'Hello';\nconst age = 25;\nconst isReady = true;",
         explanation: "JavaScript has primitive types such as string, number, boolean, undefined, and null.",
         examples: "console.log(typeof 'Skillex');",
@@ -675,15 +792,15 @@ const skillCatalog = [
         title: "Functions",
         description: "Reuse behavior across buttons, forms, and UI states.",
         introduction: "Functions package a block of code so you can run it again anywhere, with different inputs, instead of copy-pasting.",
-        why: "Real apps reuse the same logic dozens of times (validating a form, formatting a price) — functions are how you avoid repeating yourself.",
+        why: "Real apps reuse the same logic dozens of times (validating a form, formatting a price) - functions are how you avoid repeating yourself.",
         simpleExplanation: "A function takes inputs (parameters), does something, and can return a result.",
         analogy: "A function is like a recipe: give it ingredients (parameters), follow the steps, and get a dish (return value) out.",
         visual: "function greet(name) {\n  return `Hello, ${name}!`;\n}\nconsole.log(greet('Ada'));",
-        explanation: "Use function name() {} for named functions, or arrow functions like const add = (a, b) => a + b; for short ones. A function only runs when called — defining it does nothing by itself. Setup tip: open your browser DevTools (F12 or right-click → Inspect → Console) to test small functions instantly without a full page reload.",
+        explanation: "Use function name() {} for named functions, or arrow functions like const add = (a, b) => a + b; for short ones. A function only runs when called - defining it does nothing by itself. Setup tip: open your browser DevTools (F12 or right-click → Inspect → Console) to test small functions instantly without a full page reload.",
         examples: "const double = (n) => n * 2; console.log(double(5)); // 10",
         interactive: "Write a function that takes a price and a discount percentage and returns the final price, then test it with three different inputs.",
         commonMistakes: ["Forgetting to call the function (missing parentheses)", "Forgetting return, so the function gives back undefined", "Confusing parameters with the arguments passed in"],
-        memoryAid: "Define once, call many times — a function is a reusable recipe.",
+        memoryAid: "Define once, call many times - a function is a reusable recipe.",
         exercises: ["Write a function that adds two numbers.", "Write a function that returns whether a number is even.", "Write a function that greets a user by name using a template literal."],
         quiz: { q: "What keyword returns a value from a function?", options: ["give", "return", "output", "send"], answer: 1 },
         miniProject: "Build a small tip calculator: a function that takes a bill total and tip percentage and returns the total with tip.",
@@ -694,20 +811,20 @@ const skillCatalog = [
       {
         title: "Arrays and Objects",
         description: "Organize related information for projects, users, and tasks.",
-        introduction: "Arrays hold ordered lists of values, and objects hold named properties — together they represent almost any real-world data.",
-        why: "A list of skills, a user's profile, a swap request — all of this data is modeled with arrays and objects in every real app.",
+        introduction: "Arrays hold ordered lists of values, and objects hold named properties - together they represent almost any real-world data.",
+        why: "A list of skills, a user's profile, a swap request - all of this data is modeled with arrays and objects in every real app.",
         simpleExplanation: "An array is a list in square brackets [1, 2, 3]; an object is key-value pairs in curly braces { name: 'Ada' }.",
         analogy: "An array is like a numbered shelf of items; an object is like a labeled filing folder where each document has a name.",
         visual: "const skills = ['HTML', 'CSS', 'JS'];\nconst user = { name: 'Ada', level: 'Beginner' };\nconsole.log(skills[0], user.name);",
         explanation: "Access array items by index (array[0] is the first item) and object properties by dot notation (object.property) or brackets (object['property']). Arrays have built-in methods like .push(), .map(), and .filter() that objects don't.",
-        examples: "const swaps = [{ skill: 'Python', status: 'pending' }, { skill: 'Design', status: 'done' }]; is an array of objects — a very common pattern.",
+        examples: "const swaps = [{ skill: 'Python', status: 'pending' }, { skill: 'Design', status: 'done' }]; is an array of objects - a very common pattern.",
         interactive: "Build an array of 3 user objects (name, skill) and loop through it to print each one's name and skill.",
         commonMistakes: ["Confusing array index (0-based) with a count", "Trying to access a property that doesn't exist and getting undefined", "Mutating an array accidentally when you meant to copy it"],
-        memoryAid: "Square brackets for lists, curly braces for labeled data — arrays index by number, objects index by name.",
+        memoryAid: "Square brackets for lists, curly braces for labeled data - arrays index by number, objects index by name.",
         exercises: ["Create an array of 5 favorite movies and print the third one.", "Create an object representing yourself with name, age, and hobby.", "Create an array of objects representing 3 skills, each with a title and level."],
         quiz: { q: "How do you access the first item of an array called items?", options: ["items.first", "items[0]", "items(1)", "items.get(0)"], answer: 1 },
         miniProject: "Model a small skill catalog as an array of objects, and write code that prints each skill's title and level.",
-        summary: "Arrays organize ordered lists; objects organize named data — most real data combines both.",
+        summary: "Arrays organize ordered lists; objects organize named data - most real data combines both.",
         revision: "Practice reading nested data like array-of-objects until it feels natural.",
         nextLesson: "Loops and Conditions"
       },
@@ -715,7 +832,7 @@ const skillCatalog = [
         title: "Loops and Conditions",
         description: "Repeat work without writing duplicate code and respond to data changes.",
         introduction: "Loops repeat an action over a list, and conditions let your code branch based on data.",
-        why: "Rendering a list of skill cards, checking if a form is valid — both rely on loops and conditions constantly.",
+        why: "Rendering a list of skill cards, checking if a form is valid - both rely on loops and conditions constantly.",
         simpleExplanation: "Use for or .forEach()/.map() to repeat over items, and if/else to branch on a condition.",
         analogy: "A loop is like going down a checklist item by item; a condition is a fork in the road based on what you find.",
         visual: "for (const skill of skills) {\n  console.log(skill);\n}\nif (skills.length === 0) {\n  console.log('No skills yet');\n}",
@@ -723,27 +840,27 @@ const skillCatalog = [
         examples: "const beginnerSkills = skills.filter(s => s.level === 'Beginner'); returns only beginner-level skills.",
         interactive: "Given an array of skill objects, use .filter() to find all 'Design' category skills, then loop over the result and print their titles.",
         commonMistakes: ["Off-by-one errors in manual for loops", "Using == instead of === in conditions", "Forgetting that .map() returns a new array instead of changing the original"],
-        memoryAid: "Loop to repeat, condition to decide — .filter() keeps, .map() transforms.",
+        memoryAid: "Loop to repeat, condition to decide - .filter() keeps, .map() transforms.",
         exercises: ["Loop over an array and print only even numbers.", "Use .filter() to get all skills above a certain level.", "Use .map() to turn an array of names into an array of greeting strings."],
         quiz: { q: "Which array method returns a new array with only matching items?", options: [".map()", ".filter()", ".forEach()", ".push()"], answer: 1 },
         miniProject: "Given an array of skill objects, build a small script that filters by category and prints a formatted list.",
         summary: "Loops repeat work over collections, and conditions let your code make decisions based on data.",
-        revision: "Reach for .filter()/.map() before a manual for loop when working with arrays — it's usually cleaner.",
+        revision: "Reach for .filter()/.map() before a manual for loop when working with arrays - it's usually cleaner.",
         nextLesson: "DOM Manipulation"
       },
       {
         title: "DOM Manipulation",
         description: "Update content and styles dynamically based on user actions.",
         introduction: "The DOM (Document Object Model) is the live, in-memory version of your HTML that JavaScript can read and change.",
-        why: "This is how JavaScript actually changes what's on screen — adding a card, showing an error, updating a counter.",
+        why: "This is how JavaScript actually changes what's on screen - adding a card, showing an error, updating a counter.",
         simpleExplanation: "Use document.querySelector() to find an element, then change its .textContent, .innerHTML, or .style.",
-        analogy: "The DOM is like a live stage set — JavaScript can walk on stage and rearrange the furniture while the show is running.",
+        analogy: "The DOM is like a live stage set - JavaScript can walk on stage and rearrange the furniture while the show is running.",
         visual: "const title = document.querySelector('h1');\ntitle.textContent = 'Welcome back!';\ntitle.style.color = 'purple';",
         explanation: "querySelector('.class') or ('#id') finds one element; querySelectorAll() finds all matches. Use .textContent for plain text (safe) and .innerHTML only when you need to insert HTML (be careful, since it can introduce security issues with untrusted input).",
         examples: "document.querySelector('#skills-grid').innerHTML = skills.map(s => `<div>${s.title}</div>`).join(''); renders a list of cards from data.",
         interactive: "Select a heading on a test page and change its text and color from the console.",
         commonMistakes: ["Running the script before the DOM has loaded, so querySelector returns null", "Using innerHTML with unescaped user input", "Selecting the wrong element with an overly broad selector"],
-        memoryAid: "Find it with querySelector, then change it — text, style, or attributes.",
+        memoryAid: "Find it with querySelector, then change it - text, style, or attributes.",
         exercises: ["Select a paragraph and change its text.", "Select a button and change its background color on the fly.", "Build a small list of items into the page using innerHTML from an array."],
         quiz: { q: "Which method finds a single element by CSS selector?", options: ["document.find()", "document.querySelector()", "document.getAll()", "document.select()"], answer: 1 },
         miniProject: "Build a simple counter: a number on the page and two buttons (+/-) that update it via DOM manipulation.",
@@ -754,16 +871,16 @@ const skillCatalog = [
       {
         title: "Events",
         description: "Connect clicks, submissions, and keyboard inputs to useful behavior.",
-        introduction: "Events are how your code reacts to what a user does — clicking, typing, submitting a form.",
+        introduction: "Events are how your code reacts to what a user does - clicking, typing, submitting a form.",
         why: "Every interactive feature (a button, a search box, a form) is built on event listeners.",
         simpleExplanation: "Use element.addEventListener('click', function) to run code when something happens.",
-        analogy: "An event listener is like a doorbell — nothing happens until someone presses the button, then your response runs.",
+        analogy: "An event listener is like a doorbell - nothing happens until someone presses the button, then your response runs.",
         visual: "const button = document.querySelector('#save-btn');\nbutton.addEventListener('click', () => {\n  console.log('Saved!');\n});",
         explanation: "Common events: 'click' for buttons, 'submit' for forms (remember to call event.preventDefault() to stop the page reloading), and 'input' for live typing feedback. The event object passed to your handler often has useful info like event.target.",
         examples: "form.addEventListener('submit', (e) => { e.preventDefault(); console.log('Form data captured'); });",
         interactive: "Add a click listener to a button that toggles a 'dark-mode' class on the body.",
         commonMistakes: ["Forgetting preventDefault() on a form submit, causing an unwanted page reload", "Attaching the listener before the element exists in the DOM", "Confusing 'click' with 'change' for inputs"],
-        memoryAid: "addEventListener(event, whatToDo) — nothing runs until the event fires.",
+        memoryAid: "addEventListener(event, whatToDo) - nothing runs until the event fires.",
         exercises: ["Add a click listener that shows an alert.", "Add a submit listener to a form that prevents the default reload and logs the input value.", "Add an input listener that shows live character count as someone types."],
         quiz: { q: "What stops a form from reloading the page on submit?", options: ["event.stop()", "event.preventDefault()", "return false only", "Nothing can stop it"], answer: 1 },
         miniProject: "Build a small live search box: as the user types, filter and re-render a list of items below it.",
@@ -775,9 +892,9 @@ const skillCatalog = [
         title: "ES6 Features",
         description: "Adopt modern syntax such as template literals, destructuring, and arrow functions.",
         introduction: "ES6 (2015) introduced cleaner syntax that's now the standard way modern JavaScript is written.",
-        why: "Almost every modern codebase and tutorial uses these features — knowing them is essential for reading real-world code.",
+        why: "Almost every modern codebase and tutorial uses these features - knowing them is essential for reading real-world code.",
         simpleExplanation: "Template literals build strings with ${}, destructuring pulls values out of objects/arrays quickly, and arrow functions are a shorter function syntax.",
-        analogy: "Think of ES6 features as shortcuts a fluent speaker uses instead of long, formal sentences — same meaning, faster to write and read.",
+        analogy: "Think of ES6 features as shortcuts a fluent speaker uses instead of long, formal sentences - same meaning, faster to write and read.",
         visual: "const { name, level } = user;\nconst greeting = `Hi ${name}, you're at ${level} level!`;\nconst square = n => n * n;",
         explanation: "Template literals (backticks) let you embed variables directly in strings instead of concatenating with +. Destructuring const { a, b } = obj; pulls named properties into variables in one line. The spread operator (...array) copies or merges arrays and objects.",
         examples: "const updatedUser = { ...user, level: 'Advanced' }; creates a new object with one property changed, without mutating the original.",
@@ -795,15 +912,15 @@ const skillCatalog = [
         title: "Fetch API",
         description: "Bring dynamic data into your interface from real services.",
         introduction: "The fetch() function lets JavaScript request data from a server or API over the network.",
-        why: "Real apps load live data — weather, prices, user records — from APIs instead of hardcoding it.",
+        why: "Real apps load live data - weather, prices, user records - from APIs instead of hardcoding it.",
         simpleExplanation: "fetch(url) sends a request and returns a promise that resolves to a response you can turn into JSON.",
         analogy: "fetch is like sending a letter to a server and waiting for a reply envelope with the answer inside.",
         visual: "fetch('https://api.example.com/skills')\n  .then(res => res.json())\n  .then(data => console.log(data))\n  .catch(err => console.error(err));",
-        explanation: "fetch() is asynchronous — it doesn't block the rest of your code while waiting. Always handle errors with .catch() or try/catch, since networks fail. A free public API like https://jsonplaceholder.typicode.com is great for practicing without needing your own backend.",
+        explanation: "fetch() is asynchronous - it doesn't block the rest of your code while waiting. Always handle errors with .catch() or try/catch, since networks fail. A free public API like https://jsonplaceholder.typicode.com is great for practicing without needing your own backend.",
         examples: "const res = await fetch('/api/users'); const users = await res.json(); is the modern async/await style of the same request.",
         interactive: "Fetch data from https://jsonplaceholder.typicode.com/users and render the first 5 names into a list on the page.",
         commonMistakes: ["Forgetting to call .json() to parse the response body", "Not handling errors when the network fails or the URL is wrong", "Trying to use the data before the fetch has resolved"],
-        memoryAid: "fetch, then .json(), then use the data — and always catch errors.",
+        memoryAid: "fetch, then .json(), then use the data - and always catch errors.",
         exercises: ["Fetch a list of posts from a public API and log the titles.", "Handle a fetch error by showing a friendly message on the page.", "Render fetched data into HTML cards on the page."],
         quiz: { q: "What does fetch() return?", options: ["The data immediately", "A promise", "A string", "Nothing"], answer: 1 },
         miniProject: "Build a small 'random user' viewer that fetches from a public API and displays a new profile each time a button is clicked.",
@@ -817,7 +934,7 @@ const skillCatalog = [
         introduction: "Asynchronous code lets JavaScript keep running while it waits for something slow, like a network request or a timer.",
         why: "Without async handling, a slow request would freeze the entire page until it finished.",
         simpleExplanation: "async/await lets you write asynchronous code that reads top-to-bottom like normal code, instead of nested callbacks.",
-        analogy: "It's like ordering food at a counter and getting a buzzer — you don't stand frozen at the counter, you go sit down and the buzzer tells you when it's ready.",
+        analogy: "It's like ordering food at a counter and getting a buzzer - you don't stand frozen at the counter, you go sit down and the buzzer tells you when it's ready.",
         visual: "async function loadSkills() {\n  const res = await fetch('/api/skills');\n  const data = await res.json();\n  return data;\n}",
         explanation: "Mark a function async to use await inside it. await pauses that function (not the whole page) until the promise resolves. Wrap awaited calls in try/catch to handle errors cleanly.",
         examples: "try {\n  const data = await loadSkills();\n} catch (err) {\n  console.error('Failed to load', err);\n}",
@@ -837,13 +954,13 @@ const skillCatalog = [
         introduction: "localStorage lets your app save small pieces of data in the browser so it's still there after a page refresh.",
         why: "This is how features like saved theme preference, saved progress, or a shopping cart survive a page reload without a backend.",
         simpleExplanation: "Use localStorage.setItem(key, value) to save and localStorage.getItem(key) to read, storing everything as strings.",
-        analogy: "localStorage is like a sticky note the browser keeps on your desk — it's still there next time you sit down, but only on that computer.",
+        analogy: "localStorage is like a sticky note the browser keeps on your desk - it's still there next time you sit down, but only on that computer.",
         visual: "localStorage.setItem('theme', 'dark');\nconst theme = localStorage.getItem('theme');",
-        explanation: "localStorage only stores strings, so use JSON.stringify() to save objects/arrays and JSON.parse() to read them back. Data persists until explicitly cleared — it is per-browser, not shared across devices or synced to a server.",
+        explanation: "localStorage only stores strings, so use JSON.stringify() to save objects/arrays and JSON.parse() to read them back. Data persists until explicitly cleared - it is per-browser, not shared across devices or synced to a server.",
         examples: "localStorage.setItem('savedSkills', JSON.stringify(['html-css', 'python']));\nconst saved = JSON.parse(localStorage.getItem('savedSkills') || '[]');",
         interactive: "Save a small settings object (like theme + font size) to localStorage, then reload the page and read it back.",
         commonMistakes: ["Forgetting JSON.stringify/parse and getting '[object Object]'", "Assuming localStorage syncs across devices (it doesn't)", "Not handling the case where the key doesn't exist yet"],
-        memoryAid: "Stringify to save, parse to read — localStorage only speaks strings.",
+        memoryAid: "Stringify to save, parse to read - localStorage only speaks strings.",
         exercises: ["Save your name to localStorage and greet yourself with it on page load.", "Save an array of favorite items as JSON.", "Add a 'clear data' button that calls localStorage.clear()."],
         quiz: { q: "What must you do before saving an object to localStorage?", options: ["Nothing, objects save directly", "JSON.stringify() it", "Convert it to a number", "Encrypt it"], answer: 1 },
         miniProject: "Build a small notes app that saves and loads a list of notes from localStorage, surviving page refresh.",
@@ -863,11 +980,11 @@ const skillCatalog = [
         examples: "function render() {\n  list.innerHTML = tasks.map(t => `<li>${t.text}</li>`).join('');\n}\nfunction addTask(text) {\n  tasks.push({ text });\n  render();\n}",
         interactive: "Build a to-do list: add a task via a form, render the list, and let users delete a task by clicking it.",
         commonMistakes: ["Updating the DOM directly instead of updating state and re-rendering", "Forgetting to persist state to localStorage between reloads", "Not clearing the input field after adding an item"],
-        memoryAid: "Change the data, then re-render — don't hand-edit the DOM piece by piece.",
+        memoryAid: "Change the data, then re-render - don't hand-edit the DOM piece by piece.",
         exercises: ["Build a task list with add and delete.", "Build a 3-question quiz that shows a final score.", "Build a filterable list of items with a search input."],
         quiz: { q: "What's a reliable pattern for keeping UI and data in sync?", options: ["Edit the DOM directly for every change", "Keep data in one place and re-render from it", "Reload the page after every change", "Avoid using variables"], answer: 1 },
-        miniProject: "Choose one: a to-do list, a quiz app, or a filterable product catalog — build it fully with add/edit/delete and localStorage persistence.",
-        summary: "Small complete projects combine everything from this course — state, rendering, events, and storage.",
+        miniProject: "Choose one: a to-do list, a quiz app, or a filterable product catalog - build it fully with add/edit/delete and localStorage persistence.",
+        summary: "Small complete projects combine everything from this course - state, rendering, events, and storage.",
         revision: "Before the final project, make sure you're comfortable with the state → render → event loop pattern.",
         nextLesson: "Final Project"
       },
@@ -976,11 +1093,11 @@ const skillCatalog = [
         title: "Loops",
         description: "Repeat work without rewriting code manually.",
         introduction: "Loops let Python repeat an action over a list of items or a set number of times.",
-        why: "Automation is fundamentally about doing the same thing to many items — renaming 100 files, checking 500 rows — loops make that possible.",
+        why: "Automation is fundamentally about doing the same thing to many items - renaming 100 files, checking 500 rows - loops make that possible.",
         simpleExplanation: "Use for item in list: to repeat over each item, or while condition: to repeat until something changes.",
         analogy: "A for loop is like going through a stack of mail one envelope at a time until the stack is empty.",
         visual: "names = ['Ada', 'Grace', 'Alan']\nfor name in names:\n    print(f'Hello, {name}')",
-        explanation: "for loops are best when you know what you're iterating over (a list, a range). while loops repeat until a condition becomes false — useful when you don't know the exact number of repetitions in advance.",
+        explanation: "for loops are best when you know what you're iterating over (a list, a range). while loops repeat until a condition becomes false - useful when you don't know the exact number of repetitions in advance.",
         examples: "for i in range(5):\n    print(i)  # prints 0 through 4",
         interactive: "Write a loop that prints the numbers 1 through 10, then modify it to print only even numbers.",
         commonMistakes: ["Creating an infinite while loop by forgetting to update the condition", "Off-by-one errors with range()", "Modifying a list while looping over it"],
@@ -998,50 +1115,50 @@ const skillCatalog = [
         introduction: "Functions let you name and reuse a block of logic instead of repeating it everywhere.",
         why: "As scripts grow, functions keep code organized, testable, and much easier to fix when something breaks.",
         simpleExplanation: "Use def name(parameters): to define a function, and return to send back a result.",
-        analogy: "A function is a labeled recipe card — write it once, use it whenever you need that dish.",
+        analogy: "A function is a labeled recipe card - write it once, use it whenever you need that dish.",
         visual: "def greet(name):\n    return f'Hello, {name}!'\n\nprint(greet('Mina'))",
         explanation: "Parameters are the inputs a function expects; arguments are the actual values passed in when calling it. A function without return gives back None by default. Setup tip: install Python from python.org, and use VS Code with the official Python extension for autocomplete and easy running.",
         examples: "def total_price(price, tax_rate):\n    return price + (price * tax_rate)\nprint(total_price(20, 0.08))",
         interactive: "Write a function that takes a list of numbers and returns their average.",
         commonMistakes: ["Forgetting return, so the function silently gives back None", "Using the same name for a parameter and an outside variable, causing confusion", "Not giving functions a clear, descriptive name"],
-        memoryAid: "def to define, return to give something back — a function isn't useful until it's called.",
+        memoryAid: "def to define, return to give something back - a function isn't useful until it's called.",
         exercises: ["Write a function that checks if a number is even.", "Write a function that returns the largest of three numbers.", "Write a function that takes a name and returns a formatted greeting."],
         quiz: { q: "What keyword defines a function in Python?", options: ["function", "def", "func", "define"], answer: 1 },
         miniProject: "Build a small script with functions for calculating a rectangle's area and perimeter, and print both.",
-        summary: "Functions organize logic into named, reusable, testable pieces — essential as scripts grow.",
+        summary: "Functions organize logic into named, reusable, testable pieces - essential as scripts grow.",
         revision: "Whenever a block of code repeats, turn it into a function with a clear name.",
         nextLesson: "Files"
       },
       {
         title: "Files",
         description: "Read and write data for automation and reporting tasks.",
-        introduction: "Reading and writing files lets your scripts work with real data — text files, CSVs, logs — not just data typed by hand.",
+        introduction: "Reading and writing files lets your scripts work with real data - text files, CSVs, logs - not just data typed by hand.",
         why: "Almost every automation task starts by reading some existing file and ends by writing a new or updated one.",
         simpleExplanation: "Use open(filename, mode) with 'r' to read or 'w' to write, ideally inside a with block so the file closes automatically.",
-        analogy: "Opening a file is like opening a notebook — read what's inside, or write new pages, then close it when you're done.",
+        analogy: "Opening a file is like opening a notebook - read what's inside, or write new pages, then close it when you're done.",
         visual: "with open('notes.txt', 'r') as f:\n    content = f.read()\n    print(content)",
         explanation: "The with statement automatically closes the file even if an error happens partway through, which is safer than manually calling .close(). For structured data like spreadsheets, Python's built-in csv module reads and writes CSV files directly.",
         examples: "import csv\nwith open('data.csv') as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        print(row['name'])",
         interactive: "Create a small text file, write a few lines to it with Python, then read it back and print the contents.",
         commonMistakes: ["Opening a file without 'with', forgetting to close it", "Using mode 'w' on a file you meant to only read, which erases its contents", "Forgetting the file path is relative to where the script runs"],
-        memoryAid: "with open(...) as f: — it opens, and closes itself automatically.",
+        memoryAid: "with open(...) as f: - it opens, and closes itself automatically.",
         exercises: ["Write three lines to a new text file.", "Read a text file and count how many lines it has.", "Read a CSV file and print one column from every row."],
         quiz: { q: "Which file mode is used to write to a file (overwriting it)?", options: ["'r'", "'w'", "'x'", "'read'"], answer: 1 },
         miniProject: "Write a script that reads a list of names from a text file and writes a new file with a greeting for each name.",
         summary: "Python's open()/with pattern lets scripts safely read and write real files, including structured data like CSVs.",
-        revision: "Always use with open(...) as f: — it's the safe default for file work.",
+        revision: "Always use with open(...) as f: - it's the safe default for file work.",
         nextLesson: "Error Handling"
       },
       {
         title: "Error Handling",
         description: "Make your scripts more reliable by handling problems gracefully.",
         introduction: "Error handling lets your script respond to problems (a missing file, bad input) instead of crashing.",
-        why: "Real-world data is messy — a reliable automation script needs to survive unexpected input without stopping entirely.",
+        why: "Real-world data is messy - a reliable automation script needs to survive unexpected input without stopping entirely.",
         simpleExplanation: "Wrap risky code in try: and handle problems in except: instead of letting the whole script crash.",
-        analogy: "try/except is like a safety net under a tightrope walker — if something goes wrong, you catch it instead of falling all the way.",
+        analogy: "try/except is like a safety net under a tightrope walker - if something goes wrong, you catch it instead of falling all the way.",
         visual: "try:\n    value = int(input('Enter a number: '))\nexcept ValueError:\n    print('That was not a valid number.')",
         explanation: "Catch specific exceptions (like ValueError or FileNotFoundError) rather than a bare except, so you don't accidentally hide real bugs. You can also use finally: to run cleanup code whether or not an error occurred.",
-        examples: "try:\n    with open('data.csv') as f:\n        pass\nexcept FileNotFoundError:\n    print('data.csv was not found — check the path.')",
+        examples: "try:\n    with open('data.csv') as f:\n        pass\nexcept FileNotFoundError:\n    print('data.csv was not found - check the path.')",
         interactive: "Write a script that asks for a number and safely handles the case where the user types letters instead.",
         commonMistakes: ["Using a bare except: that silently hides all errors, including real bugs", "Not telling the user what actually went wrong", "Wrapping way too much code in one try block, making it hard to know what failed"],
         memoryAid: "try the risky part, except the specific problem, don't hide errors silently.",
@@ -1056,7 +1173,7 @@ const skillCatalog = [
         title: "Mini Project",
         description: "Build a practical automation task such as renaming files or cleaning a CSV.",
         introduction: "This project combines loops, functions, file handling, and error handling into one real automation script.",
-        why: "A working automation script — not just isolated exercises — is what proves you can apply Python to real problems.",
+        why: "A working automation script - not just isolated exercises - is what proves you can apply Python to real problems.",
         simpleExplanation: "Pick a real repetitive task (renaming files, cleaning a messy CSV, summarizing data) and automate it fully.",
         analogy: "This is where the individual tools you've learned become an actual toolbox you can use on a real job.",
         visual: "read input file -> loop and clean/transform each row -> handle errors -> write output file",
@@ -1064,7 +1181,7 @@ const skillCatalog = [
         examples: "A CSV cleaner might strip whitespace, fix inconsistent casing, and remove duplicate rows before writing a cleaned copy.",
         interactive: "Pick a messy CSV or folder of files you actually have, and write a script that cleans or organizes it.",
         commonMistakes: ["Running the script on real data before testing it on a small sample", "Overwriting the original file instead of writing to a new one", "Not handling rows with missing or malformed data"],
-        memoryAid: "Test small, write to a new file, handle the messy rows — don't touch the original data directly.",
+        memoryAid: "Test small, write to a new file, handle the messy rows - don't touch the original data directly.",
         exercises: ["Write a script that renames a batch of files by adding a prefix.", "Write a script that removes duplicate rows from a CSV.", "Write a script that summarizes a CSV column (total, average, count)."],
         quiz: { q: "Why should you test an automation script on a sample before running it on real data?", options: ["No reason, it's unnecessary", "To catch bugs before they affect real files", "Scripts run faster on samples", "Python requires it"], answer: 1 },
         miniProject: "Build and run a real automation script (file renamer, CSV cleaner, or data summarizer) on your own data.",
@@ -1076,15 +1193,15 @@ const skillCatalog = [
         title: "Final Project",
         description: "Create a small app or workflow that saves time in a realistic setting.",
         introduction: "This capstone project is a complete, polished Python tool solving a real problem from start to finish.",
-        why: "A finished, working tool — even a small one — is much stronger proof of skill than any exercise list.",
+        why: "A finished, working tool - even a small one - is much stronger proof of skill than any exercise list.",
         simpleExplanation: "Design, build, and document a small Python tool that automates a real task you or someone else actually has.",
         analogy: "This is the difference between practice drills and actually running the play in a real game.",
         visual: "Define the problem -> plan the steps -> write functions -> test with real data -> document how to run it",
-        explanation: "Start by writing exactly what the tool should do in one sentence. Break that into 3-5 functions. Add a README.md explaining what it does and how to run it (python your_script.py) — this documentation habit matters as much as the code for anyone reusing your work.",
+        explanation: "Start by writing exactly what the tool should do in one sentence. Break that into 3-5 functions. Add a README.md explaining what it does and how to run it (python your_script.py) - this documentation habit matters as much as the code for anyone reusing your work.",
         examples: "Ideas: a daily task reminder that reads a to-do list and prints what's due, a file organizer that sorts downloads into folders by type, or a report generator that summarizes a week of data into one file.",
         interactive: "Write a one-sentence problem statement for your tool, then break it into the 3-5 functions you'll need before writing any code.",
         commonMistakes: ["Starting to code before clearly defining the problem", "Skipping the README, making the tool hard for anyone (including future you) to reuse", "Not testing edge cases like empty files or missing input"],
-        memoryAid: "Define the problem in one sentence first — everything else follows from that.",
+        memoryAid: "Define the problem in one sentence first - everything else follows from that.",
         exercises: ["Write your project's problem statement and function breakdown.", "Build and test each function individually.", "Write a short README explaining what the tool does and how to run it."],
         quiz: { q: "What should you write before coding a final project?", options: ["The tests only", "A clear one-sentence problem statement", "Nothing, just start coding", "The README last, if at all"], answer: 1 },
         miniProject: "Finish and document a complete Python automation tool solving a real problem, with a README explaining how to run it.",
@@ -1158,7 +1275,7 @@ const skillCatalog = [
         introduction: "Prompt design for automation is about writing instructions that produce consistent, reusable results every time, not just a good one-off answer.",
         why: "An automation workflow only works if the prompt behaves reliably on many different inputs, not just the one you tested.",
         simpleExplanation: "State the task, the input format, and the exact output format you expect, every time.",
-        analogy: "A good automation prompt is like a form with blanks to fill in — consistent structure, different data each time.",
+        analogy: "A good automation prompt is like a form with blanks to fill in - consistent structure, different data each time.",
         visual: "Task: Summarize this support ticket\nInput: raw customer message\nOutput: 1-sentence summary + urgency (Low/Medium/High)",
         explanation: "For automation, lock down the output format explicitly (e.g. 'Respond only in this format: Summary: ... Urgency: ...') so downstream steps can rely on it consistently, whether it's a human reading it or another script parsing it.",
         examples: "Summarize the following email in one sentence, then rate urgency as Low, Medium, or High. Respond only in that exact format.",
@@ -1176,20 +1293,20 @@ const skillCatalog = [
         title: "Workflow Mapping",
         description: "Identify tasks that can be improved with automation.",
         introduction: "Workflow mapping means writing out every step of a repetitive task so you can see exactly where AI can help.",
-        why: "Automating the wrong step wastes effort — mapping first shows you where the real bottleneck is.",
+        why: "Automating the wrong step wastes effort - mapping first shows you where the real bottleneck is.",
         simpleExplanation: "List every step of a task in order, then mark which steps are repetitive, rule-based, or time-consuming.",
-        analogy: "It's like drawing a map before a road trip — you need to see the whole route before deciding where a shortcut helps.",
+        analogy: "It's like drawing a map before a road trip - you need to see the whole route before deciding where a shortcut helps.",
         visual: "1. Receive email -> 2. Read and classify -> 3. Draft reply -> 4. Send\n(steps 2 and 3 are good automation candidates)",
         explanation: "Good automation candidates are repetitive, follow clear rules, and don't require deep judgment. Steps that need real relationship context or high-stakes decisions are usually better left to a human, possibly with an AI draft for review.",
         examples: "Weekly report writing: gathering the numbers is repetitive (automate), but deciding what the numbers mean strategically still needs a human.",
         interactive: "Map out a task you do weekly, step by step, and mark each step as 'automate', 'AI-assist', or 'keep manual'.",
         commonMistakes: ["Automating a step that actually needs human judgment", "Skipping the mapping step and automating the first thing that comes to mind", "Not accounting for exceptions and edge cases in the workflow"],
-        memoryAid: "Map first, automate second — the map shows you where automation actually helps.",
+        memoryAid: "Map first, automate second - the map shows you where automation actually helps.",
         exercises: ["Map a 5-step process you repeat regularly.", "Label each step as automate, AI-assist, or manual.", "Pick the single best automation candidate from your map."],
         quiz: { q: "What kind of task step is usually the best automation candidate?", options: ["One requiring deep judgment", "A repetitive, rule-based step", "A one-time task", "A task nobody does"], answer: 1 },
         miniProject: "Map a real recurring task from your own life or work, and identify the single best step to automate first.",
         summary: "Mapping a workflow step by step reveals exactly where automation adds value, instead of guessing.",
-        revision: "Before automating anything, write the full process out first — the best target is often not the obvious one.",
+        revision: "Before automating anything, write the full process out first - the best target is often not the obvious one.",
         nextLesson: "Content Generation"
       },
       {
@@ -1198,17 +1315,17 @@ const skillCatalog = [
         introduction: "AI can draft first versions of emails, summaries, and reports quickly, leaving you to review and refine rather than start from a blank page.",
         why: "Starting from a draft is almost always faster than starting from nothing, even when you end up rewriting parts of it.",
         simpleExplanation: "Give the AI the key facts and desired tone, and let it produce a first draft you can edit.",
-        analogy: "It's like having a junior assistant hand you a rough draft — useful as a starting point, but you still review and sign off on it.",
+        analogy: "It's like having a junior assistant hand you a rough draft - useful as a starting point, but you still review and sign off on it.",
         visual: "Facts + tone + format -> AI draft -> human review and edit -> final version",
-        explanation: "Always treat AI-generated content as a draft, not a final answer — check facts, tone, and accuracy before sending anything externally. Being specific about tone (formal, friendly, concise) dramatically improves the first draft's usefulness.",
+        explanation: "Always treat AI-generated content as a draft, not a final answer - check facts, tone, and accuracy before sending anything externally. Being specific about tone (formal, friendly, concise) dramatically improves the first draft's usefulness.",
         examples: "Draft a friendly, 3-sentence email to a customer confirming their order was shipped, including a tracking link placeholder.",
-        interactive: "Draft an email using AI, then edit it as if you were sending it to a real client — note what you changed and why.",
+        interactive: "Draft an email using AI, then edit it as if you were sending it to a real client - note what you changed and why.",
         commonMistakes: ["Sending AI-generated content without review", "Not specifying tone, leading to generic-sounding drafts", "Trusting facts or figures the AI included without checking them"],
-        memoryAid: "AI drafts, you decide — always review before it goes out the door.",
+        memoryAid: "AI drafts, you decide - always review before it goes out the door.",
         exercises: ["Generate a draft email for a common work situation.", "Generate a one-paragraph summary of a long document.", "Edit an AI draft to match your own voice."],
         quiz: { q: "What should you always do with AI-generated content before using it externally?", options: ["Send it immediately", "Review it for accuracy and tone", "Delete it", "Nothing, it's always correct"], answer: 1 },
         miniProject: "Use AI to draft three different pieces of content (an email, a summary, a social post) on the same topic, then edit each into a finished version.",
-        summary: "AI speeds up content creation by producing solid first drafts — human review still ensures accuracy and voice.",
+        summary: "AI speeds up content creation by producing solid first drafts - human review still ensures accuracy and voice.",
         revision: "Never skip the review step, especially for anything sent externally or containing factual claims.",
         nextLesson: "Task Automation"
       },
@@ -1218,7 +1335,7 @@ const skillCatalog = [
         introduction: "Task automation combines templates, simple rules, and AI so a repetitive process runs with minimal manual work.",
         why: "A single reusable template or workflow can save hours every week across a whole team, not just once.",
         simpleExplanation: "Build a reusable template or step-by-step process that plugs new information in each time without rebuilding it from scratch.",
-        analogy: "It's like setting up a form letter — fill in the blanks once, and the structure works every time after that.",
+        analogy: "It's like setting up a form letter - fill in the blanks once, and the structure works every time after that.",
         visual: "New input -> apply saved template/prompt -> review -> done (repeat weekly)",
         explanation: "Save your best-performing prompts as reusable templates with clear placeholders (e.g. [CUSTOMER NAME], [ISSUE]). Many AI chat tools let you save prompts or create custom instructions so you don't rewrite the same setup every time.",
         examples: "A weekly status report template: '[PROJECT NAME] this week: completed [X], blocked on [Y], next up [Z]. Turn this into 3 polished sentences.'",
@@ -1236,7 +1353,7 @@ const skillCatalog = [
         title: "Evaluation",
         description: "Review outputs for accuracy, clarity, and usefulness.",
         introduction: "Evaluation is checking whether an AI-generated output is actually correct, clear, and useful before you rely on it.",
-        why: "AI can produce confident-sounding answers that are wrong (a phenomenon called hallucination) — evaluation is what catches that before it causes a problem.",
+        why: "AI can produce confident-sounding answers that are wrong (a phenomenon called hallucination) - evaluation is what catches that before it causes a problem.",
         simpleExplanation: "Check outputs against three questions: is it accurate, is it clear, and is it actually usable as-is?",
         analogy: "Evaluating AI output is like proofreading a junior colleague's work before it goes out under your name.",
         visual: "Output -> check facts -> check clarity -> check usefulness -> approve or revise",
@@ -1244,7 +1361,7 @@ const skillCatalog = [
         examples: "If an AI-generated report claims a statistic, that statistic should be checked against the original data before publishing.",
         interactive: "Take an AI-generated summary and fact-check one claim in it against the original source.",
         commonMistakes: ["Trusting confident-sounding output without checking it", "Skipping evaluation once a workflow 'seems to work'", "No human review step for high-stakes automated actions"],
-        memoryAid: "Confident doesn't mean correct — always verify facts against a real source.",
+        memoryAid: "Confident doesn't mean correct - always verify facts against a real source.",
         exercises: ["Fact-check one claim in an AI-generated summary.", "Create a short checklist for evaluating outputs (accuracy, clarity, usefulness).", "Identify one automation step in your workflow that still needs a human review gate."],
         quiz: { q: "Why is evaluation important even for a workflow that 'usually works'?", options: ["It isn't important", "AI can still produce confidently wrong answers", "It slows things down for no reason", "Only for creative tasks"], answer: 1 },
         miniProject: "Write a short evaluation checklist for your automation workflow, and apply it to 3 outputs to see how it performs.",
@@ -1258,13 +1375,13 @@ const skillCatalog = [
         introduction: "This project combines prompt design, workflow mapping, and evaluation into one real, working AI-assisted process.",
         why: "A working end-to-end workflow, not just a single good prompt, is what actually saves time in practice.",
         simpleExplanation: "Pick one real repetitive task, build a reusable prompt/template for it, and add an evaluation step.",
-        analogy: "This is where the individual pieces — mapping, prompting, evaluating — come together into one working assembly line.",
+        analogy: "This is where the individual pieces - mapping, prompting, evaluating - come together into one working assembly line.",
         visual: "Map the task -> build the template -> run it on real inputs -> evaluate outputs -> refine",
         explanation: "Choose a task you genuinely repeat (weekly reports, email replies, meeting notes). Build the reusable prompt template, run it on 3-5 real examples, and note where it needs a human touch versus where it works reliably on its own.",
         examples: "A meeting-notes-to-action-items workflow: paste raw notes in, get a formatted list of owners and deadlines out, then quickly check it against what was actually discussed.",
         interactive: "Pick a real repetitive task from your own week and design the full workflow for it, start to finish.",
         commonMistakes: ["Picking a task that's too complex or judgment-heavy for a first project", "Skipping the evaluation step", "Not testing on enough varied real examples"],
-        memoryAid: "Map it, template it, test it on real examples, evaluate it — in that order.",
+        memoryAid: "Map it, template it, test it on real examples, evaluate it - in that order.",
         exercises: ["Choose and map a real repetitive task.", "Build the reusable prompt template for it.", "Run and evaluate it on at least 3 real examples."],
         quiz: { q: "What's a good first automation project to pick?", options: ["The most complex judgment-heavy task you have", "A genuinely repetitive task you already do often", "A task you've never done before", "A one-time task"], answer: 1 },
         miniProject: "Build and test a complete AI-assisted workflow for one real repetitive task, including an evaluation step.",
@@ -1289,7 +1406,7 @@ const skillCatalog = [
         quiz: { q: "What makes an automation project genuinely reusable by others?", options: ["Keeping it entirely in your head", "Clear documentation and instructions", "Making it as complex as possible", "Not sharing any examples"], answer: 1 },
         miniProject: "Finish and document a complete AI automation workflow with a before/after example and instructions for others to use it.",
         summary: "The final project proves the whole skill: designing, building, evaluating, and documenting a real automation system.",
-        revision: "Keep this project as a real example you can show — a documented, working automation is a strong portfolio piece.",
+        revision: "Keep this project as a real example you can show - a documented, working automation is a strong portfolio piece.",
         nextLesson: ""
       },
     ],
@@ -1374,13 +1491,13 @@ const skillCatalog = [
         title: "Examples and Roles",
         description: "Use examples and role instructions to shape output quality.",
         introduction: "Giving AI a role to play and an example of the output you want dramatically improves the quality and consistency of its answers.",
-        why: "Showing rather than just describing removes ambiguity — the AI can match your example instead of guessing at your intent.",
+        why: "Showing rather than just describing removes ambiguity - the AI can match your example instead of guessing at your intent.",
         simpleExplanation: "Tell the AI who to act as ('Act as a patient tutor') and show one example of the exact output you want.",
         analogy: "It's like showing a new hire one perfect sample of a report instead of just describing it in words.",
         visual: "Role: You are a patient tutor.\nExample:\nQ: What is gravity?\nA: Gravity is the force that pulls objects toward each other...\nNow answer: What is friction?",
         explanation: "Role prompting ('act as a...') sets tone and expertise level. Giving one or two examples (called 'few-shot' prompting) is one of the most reliable ways to lock in a specific format or style.",
         examples: "Act as a supportive coding mentor. Explain errors simply, like this example: [example]. Now explain this error: [new error]",
-        interactive: "Write the same prompt twice — once with no example, once with one example — and compare how much more consistent the second result is.",
+        interactive: "Write the same prompt twice - once with no example, once with one example - and compare how much more consistent the second result is.",
         commonMistakes: ["Giving a role but no example, leaving too much to interpretation", "Using an example that doesn't match the format you actually want", "Making the role description too vague ('be helpful')"],
         memoryAid: "Tell it who to be, then show it exactly what good looks like.",
         exercises: ["Write a role-based prompt for explaining a concept simply.", "Add one example to a prompt and compare the output to the version without it.", "Write a prompt using two examples to lock in a specific list format."],
@@ -1393,20 +1510,20 @@ const skillCatalog = [
       {
         title: "Refinement",
         description: "Improve weak answers by iterating and adjusting the prompt.",
-        introduction: "The first answer is rarely the best one — refinement is the skill of iterating on a prompt until the output actually fits.",
+        introduction: "The first answer is rarely the best one - refinement is the skill of iterating on a prompt until the output actually fits.",
         why: "Treating prompting as a conversation, not a single request, gets dramatically better results than trying to write the perfect prompt on the first try.",
         simpleExplanation: "Look at what's wrong with the answer, then tell the AI specifically what to change, rather than starting over.",
         analogy: "It's like giving feedback to a writer draft by draft, instead of expecting a perfect essay on the first attempt.",
         visual: "Prompt v1 -> weak answer -> 'make it more concise and add a real example' -> better answer",
         explanation: "Be specific about what's wrong ('too long', 'too generic', 'wrong tone') rather than just saying 'try again'. You can also ask the AI to critique its own answer first, then improve it based on that critique.",
-        examples: "'This is too generic — make it specific to a small bakery business, and cut it to 3 sentences.'",
+        examples: "'This is too generic - make it specific to a small bakery business, and cut it to 3 sentences.'",
         interactive: "Take a weak AI answer and refine it through two rounds of specific feedback until it's genuinely useful.",
         commonMistakes: ["Saying only 'try again' without specifying what's wrong", "Giving up after one weak answer instead of refining", "Refining too many things at once instead of one clear change at a time"],
         memoryAid: "Name exactly what's wrong, then ask for exactly that fix.",
         exercises: ["Take a generic AI answer and refine it to be more specific.", "Ask the AI to critique its own answer, then improve it.", "Refine a prompt through 3 rounds toward a clearly better result."],
         quiz: { q: "What's the most effective way to refine a weak AI answer?", options: ["Say 'try again' with no detail", "Give specific feedback about what to change", "Start over with an unrelated prompt", "Accept the first answer"], answer: 1 },
         miniProject: "Take one of your earlier prompts, get a first answer, and refine it through at least two rounds of specific feedback.",
-        summary: "Refinement — specific, iterative feedback — usually produces far better results than trying to perfect a prompt upfront.",
+        summary: "Refinement - specific, iterative feedback - usually produces far better results than trying to perfect a prompt upfront.",
         revision: "Treat every first answer as a draft, not a final result.",
         nextLesson: "Prompt Templates"
       },
@@ -1416,9 +1533,9 @@ const skillCatalog = [
         introduction: "A prompt template is a reusable pattern with blanks you fill in, so you don't rebuild a good prompt from scratch every time.",
         why: "Once you find a prompt structure that works well, saving it as a template saves time and keeps quality consistent.",
         simpleExplanation: "Write your prompt with clear placeholders like [TOPIC] or [AUDIENCE] that you swap out each time you use it.",
-        analogy: "It's like a fill-in-the-blank form letter — the structure stays the same, only the details change.",
+        analogy: "It's like a fill-in-the-blank form letter - the structure stays the same, only the details change.",
         visual: "Explain [TOPIC] to a [AUDIENCE] in [NUMBER] sentences, using a real-world analogy.",
-        explanation: "Good templates for recurring tasks (explaining a concept, drafting a message, summarizing a document) save real time. Keep a running list of your best templates — most AI chat tools also let you save reusable custom instructions.",
+        explanation: "Good templates for recurring tasks (explaining a concept, drafting a message, summarizing a document) save real time. Keep a running list of your best templates - most AI chat tools also let you save reusable custom instructions.",
         examples: "Summarize the following [DOCUMENT TYPE] in [NUMBER] bullet points for a [AUDIENCE] audience: [PASTE TEXT]",
         interactive: "Turn one of your favorite prompts from this course into a template with placeholders, and use it on two different topics.",
         commonMistakes: ["Templates too rigid to handle any variation", "Not testing the template on more than one example", "Forgetting to update a template once you find a better version"],
@@ -1433,7 +1550,7 @@ const skillCatalog = [
       {
         title: "Mini Project",
         description: "Design prompts for writing, brainstorming, and research tasks.",
-        introduction: "This project applies everything so far — structure, context, roles, examples, and refinement — across three different task types.",
+        introduction: "This project applies everything so far - structure, context, roles, examples, and refinement - across three different task types.",
         why: "Practicing across writing, brainstorming, and research shows you how the same core skills adapt to different goals.",
         simpleExplanation: "Design and refine one strong prompt each for a writing task, a brainstorming task, and a research/summary task.",
         analogy: "This is like practicing three different recipes with the same core cooking techniques.",
@@ -1445,7 +1562,7 @@ const skillCatalog = [
         memoryAid: "Writing needs tone, brainstorming needs constraints, research needs verification.",
         exercises: ["Design and test a writing prompt.", "Design and test a brainstorming prompt with clear constraints.", "Design and test a research/summary prompt, then verify one claim from the output."],
         quiz: { q: "What helps keep brainstorming output useful instead of generic?", options: ["No constraints at all", "Clear constraints like count and length", "Asking for only one idea", "Avoiding examples"], answer: 1 },
-        miniProject: "Produce three finished, refined prompts — one for writing, one for brainstorming, one for research — each tested and improved through at least one refinement round.",
+        miniProject: "Produce three finished, refined prompts - one for writing, one for brainstorming, one for research - each tested and improved through at least one refinement round.",
         summary: "This project shows how the same core prompting skills adapt across different real task types.",
         revision: "Keep your best prompt from each category as a starting template for future work.",
         nextLesson: "Final Project"
@@ -1457,16 +1574,16 @@ const skillCatalog = [
         why: "A ready-made toolkit means you'll actually use good prompting habits going forward, instead of starting from scratch every time.",
         simpleExplanation: "Collect 5-8 of your best prompt templates from this course into one organized document you'll actually reuse.",
         analogy: "This is like building your own personal cookbook of recipes that consistently turn out well.",
-        visual: "Toolkit sections: Writing / Brainstorming / Research / Explaining concepts — each with a tested template and a real example",
-        explanation: "For each template, include what it's for, the template text with placeholders, and one real example of it working well. Organize it however you'll actually find and use it later — by task type is usually clearest.",
-        examples: "A toolkit entry: 'Explaining a concept simply — template: [see above] — example use: explaining photosynthesis to a 10-year-old — result: [paste the good output].'",
+        visual: "Toolkit sections: Writing / Brainstorming / Research / Explaining concepts - each with a tested template and a real example",
+        explanation: "For each template, include what it's for, the template text with placeholders, and one real example of it working well. Organize it however you'll actually find and use it later - by task type is usually clearest.",
+        examples: "A toolkit entry: 'Explaining a concept simply - template: [see above] - example use: explaining photosynthesis to a 10-year-old - result: [paste the good output].'",
         interactive: "Assemble your toolkit document now, pulling in your best templates from earlier lessons in this course.",
         commonMistakes: ["Including untested templates instead of ones you've verified work well", "No organization, making the toolkit hard to actually use later", "Stopping at 1-2 templates instead of building a genuinely useful set"],
-        memoryAid: "Only include templates you've actually tested and trust — quality over quantity.",
+        memoryAid: "Only include templates you've actually tested and trust - quality over quantity.",
         exercises: ["Select your 5-8 best templates from the course.", "Document each with its purpose, template text, and a working example.", "Organize the toolkit by task type so it's easy to reuse."],
         quiz: { q: "What should each entry in your prompt toolkit include?", options: ["Just the template text", "Purpose, template, and a working example", "Nothing, just a title", "A random quote"], answer: 1 },
         miniProject: "Finish a documented, organized prompt toolkit with 5-8 tested templates you can genuinely reuse going forward.",
-        summary: "The final project turns everything you learned into a real, reusable personal toolkit — not just course exercises.",
+        summary: "The final project turns everything you learned into a real, reusable personal toolkit - not just course exercises.",
         revision: "Keep adding to this toolkit any time you find a prompt that works really well.",
         nextLesson: ""
       },
@@ -1553,16 +1670,16 @@ const skillCatalog = [
       {
         title: "Wireframes",
         description: "Map the structure of a product before adding visual polish.",
-        introduction: "A wireframe is a simple, low-detail sketch of a screen's layout — no colors or final fonts, just structure.",
+        introduction: "A wireframe is a simple, low-detail sketch of a screen's layout - no colors or final fonts, just structure.",
         why: "Wireframing lets you test and change layout decisions in minutes instead of hours, before investing in visual polish.",
         simpleExplanation: "Use boxes, lines, and placeholder text to represent where content and buttons will go.",
-        analogy: "A wireframe is like an architect's floor plan — it shows the layout before anyone picks paint colors.",
+        analogy: "A wireframe is like an architect's floor plan - it shows the layout before anyone picks paint colors.",
         visual: "[Header]\n[Hero image] [Headline text] [CTA button]\n[Card] [Card] [Card]\n[Footer]",
         explanation: "Keep wireframes deliberately plain (grayscale boxes and Xs for images) so feedback stays focused on layout and flow, not colors or fonts. Recommended free tool: Figma (figma.com) has a large library of wireframe kits and runs in the browser.",
         examples: "A low-fidelity wireframe of a login screen: a box for the logo, two rectangles labeled 'email' and 'password', and a button labeled 'Log In'.",
         interactive: "Sketch a wireframe (on paper or in Figma) for a mobile app's home screen using only boxes and labels.",
         commonMistakes: ["Adding colors and fonts too early, distracting from layout feedback", "Skipping wireframes and jumping straight to high-fidelity design", "Making wireframes too detailed to change quickly"],
-        memoryAid: "Boxes and labels first — save colors and fonts for later.",
+        memoryAid: "Boxes and labels first - save colors and fonts for later.",
         exercises: ["Wireframe a simple login screen.", "Wireframe a product listing page with 3 items.", "Get feedback on a wireframe from someone before adding any visual style."],
         quiz: { q: "What's the main purpose of a wireframe?", options: ["Show final colors", "Test structure and layout quickly", "Replace the final design", "Show off animations"], answer: 1 },
         miniProject: "Wireframe a 3-screen flow (e.g. browse, detail, checkout) using only boxes, labels, and placeholder text.",
@@ -1576,17 +1693,17 @@ const skillCatalog = [
         introduction: "Visual hierarchy is the deliberate use of size, color, and spacing to control what a user notices first, second, and last.",
         why: "If everything on screen looks equally important, users don't know where to look or what to do next.",
         simpleExplanation: "Make the most important thing biggest, boldest, or highest-contrast, and let secondary items recede.",
-        analogy: "Think of a newspaper front page — the headline is huge, the byline is small, and your eye knows exactly where to start.",
+        analogy: "Think of a newspaper front page - the headline is huge, the byline is small, and your eye knows exactly where to start.",
         visual: "Primary button: bold, high-contrast color\nSecondary link: smaller, muted color",
-        explanation: "Size, weight, color contrast, and whitespace are your main tools. A page should generally have exactly one clear primary action — competing 'primary-looking' buttons confuse users about what to do.",
+        explanation: "Size, weight, color contrast, and whitespace are your main tools. A page should generally have exactly one clear primary action - competing 'primary-looking' buttons confuse users about what to do.",
         examples: "On a signup form, 'Create Account' should visually stand out far more than a muted 'Already have an account? Log in' link.",
         interactive: "Take a screen with 3 buttons that all look equally important and redesign it so there's one clear primary action.",
         commonMistakes: ["Multiple competing 'primary' buttons on one screen", "Using color alone to signal importance (fails for colorblind users)", "Uniform text sizing that gives everything equal visual weight"],
-        memoryAid: "One primary action per screen — everything else should visually take a step back.",
+        memoryAid: "One primary action per screen - everything else should visually take a step back.",
         exercises: ["Redesign a screen with 3 equal-weight buttons into one clear hierarchy.", "Use size and weight (not just color) to show importance.", "Identify the single primary action on 3 apps you use and note how they signal it."],
         quiz: { q: "Why shouldn't color be the only way you signal importance?", options: ["Color is always best", "It fails for colorblind users if it's the only signal", "Color slows down loading", "It's against design rules"], answer: 1 },
         miniProject: "Redesign a cluttered screen (real or hypothetical) so there's one unmistakable primary action, using size, weight, and contrast.",
-        summary: "Visual hierarchy directs attention deliberately using size, contrast, and spacing — not by accident.",
+        summary: "Visual hierarchy directs attention deliberately using size, contrast, and spacing - not by accident.",
         revision: "For every screen, ask: what's the one thing I want someone to do here, and does it look like it?",
         nextLesson: "Prototyping"
       },
@@ -1596,7 +1713,7 @@ const skillCatalog = [
         introduction: "A prototype connects wireframes or screens together so people can click through and experience the flow, not just look at static images.",
         why: "Watching someone actually try to use a flow reveals confusing steps that static mockups never show you.",
         simpleExplanation: "Link screens together so tapping a button navigates to the next screen, simulating the real app.",
-        analogy: "A prototype is like a movie set — it looks and feels real enough to walk through, even though it's not fully built.",
+        analogy: "A prototype is like a movie set - it looks and feels real enough to walk through, even though it's not fully built.",
         visual: "Screen A [Login button] --click--> Screen B [Home screen]",
         explanation: "Figma's built-in prototyping mode lets you connect frames with click interactions for free, without writing any code. Start with your riskiest or most important flow (like checkout or onboarding) rather than prototyping the whole app.",
         examples: "A signup prototype: Screen 1 (email/password) -> click 'Next' -> Screen 2 (confirmation) -> click 'Done' -> Screen 3 (home).",
@@ -1607,18 +1724,18 @@ const skillCatalog = [
         quiz: { q: "What should you prototype first?", options: ["Every screen in the whole app", "The riskiest or most important flow", "Only the settings page", "Nothing, sketches are enough"], answer: 1 },
         miniProject: "Build a clickable prototype of a 3-4 screen flow and get feedback from at least one real person trying it.",
         summary: "Prototyping turns static screens into a testable experience, surfacing confusing flows before real development starts.",
-        revision: "Always test a prototype on someone who hasn't seen it before — you already know how it's 'supposed' to work.",
+        revision: "Always test a prototype on someone who hasn't seen it before - you already know how it's 'supposed' to work.",
         nextLesson: "Accessibility"
       },
       {
         title: "Accessibility",
         description: "Ensure your design works for varied users and devices.",
-        introduction: "Accessible design ensures a product works for people with visual, motor, hearing, or cognitive differences — not as an afterthought, but by default.",
+        introduction: "Accessible design ensures a product works for people with visual, motor, hearing, or cognitive differences - not as an afterthought, but by default.",
         why: "Roughly 1 in 6 people have some form of disability, and many accessibility fixes (like good contrast) improve the experience for everyone.",
         simpleExplanation: "Use enough color contrast, readable text sizes, clear labels, and make sure everything works with a keyboard alone.",
-        analogy: "Accessible design is like a building with both stairs and a ramp — more people can get where they need to go.",
+        analogy: "Accessible design is like a building with both stairs and a ramp - more people can get where they need to go.",
         visual: "Text contrast ratio 4.5:1 minimum for body text (WCAG AA standard)",
-        explanation: "Use a free tool like the WebAIM Contrast Checker to verify text/background color combos meet accessibility standards. Never rely on color alone to convey meaning (e.g. red/green only for errors) — pair it with an icon or text label too.",
+        explanation: "Use a free tool like the WebAIM Contrast Checker to verify text/background color combos meet accessibility standards. Never rely on color alone to convey meaning (e.g. red/green only for errors) - pair it with an icon or text label too.",
         examples: "An error message should say 'Email is required' with a red border and an icon, not just turn the field's border red.",
         interactive: "Check the color contrast of a design you're working on using a free contrast checker tool, and fix any that fail.",
         commonMistakes: ["Low-contrast text that's technically readable but straining", "Relying on color alone to show errors or status", "Tiny tap targets that are hard to hit on mobile"],
@@ -1626,7 +1743,7 @@ const skillCatalog = [
         exercises: ["Run a contrast check on an existing design and fix any failures.", "Redesign an error state to use an icon and text, not just red color.", "Check that all buttons are at least 44x44px for comfortable tapping."],
         quiz: { q: "Why shouldn't color alone convey important information?", options: ["Color is always fine alone", "Some users can't distinguish certain colors", "It's slower to render", "It's a legal requirement only in some countries"], answer: 1 },
         miniProject: "Audit one of your earlier project screens for contrast, tap target size, and color-only signals, then fix what fails.",
-        summary: "Accessible design — good contrast, clear labels, keyboard support — makes products usable by far more people, and often improves the experience for everyone.",
+        summary: "Accessible design - good contrast, clear labels, keyboard support - makes products usable by far more people, and often improves the experience for everyone.",
         revision: "Make an accessibility check (contrast, labels, tap targets) part of your normal design review, not a separate extra step.",
         nextLesson: "Mini Project"
       },
@@ -1634,20 +1751,20 @@ const skillCatalog = [
         title: "Mini Project",
         description: "Design a simple onboarding flow for a mobile app or website.",
         introduction: "This project combines wireframing, visual hierarchy, prototyping, and accessibility into one real onboarding flow.",
-        why: "Onboarding is one of the highest-stakes flows in any product — if it confuses people, they leave before ever using the real product.",
+        why: "Onboarding is one of the highest-stakes flows in any product - if it confuses people, they leave before ever using the real product.",
         simpleExplanation: "Design a 3-4 screen onboarding flow that welcomes a new user and gets them to their first useful action.",
-        analogy: "Onboarding is like a good host greeting guests at a party — quick, clear, and pointing them toward where the fun actually starts.",
+        analogy: "Onboarding is like a good host greeting guests at a party - quick, clear, and pointing them toward where the fun actually starts.",
         visual: "Welcome screen -> quick value explanation -> account setup -> first action (e.g. 'create your first task')",
-        explanation: "Good onboarding is short — most users abandon a flow with too many steps. Each screen should have one clear primary action, and the whole flow should end with the user doing something meaningful, not just landing on an empty home screen.",
+        explanation: "Good onboarding is short - most users abandon a flow with too many steps. Each screen should have one clear primary action, and the whole flow should end with the user doing something meaningful, not just landing on an empty home screen.",
         examples: "A skill-sharing app's onboarding: Screen 1 welcomes them, Screen 2 asks what they want to learn, Screen 3 shows a matching mentor, done.",
         interactive: "Sketch your onboarding flow's screens and the one primary action on each, before building anything in Figma.",
         commonMistakes: ["Making onboarding too long (5+ screens)", "No clear single action on each screen", "Ending onboarding on an empty screen with nothing to do"],
-        memoryAid: "Short, one clear action per screen, end somewhere useful — not empty.",
+        memoryAid: "Short, one clear action per screen, end somewhere useful - not empty.",
         exercises: ["Sketch a 3-4 screen onboarding flow.", "Build wireframes for each screen.", "Turn it into a clickable prototype and test it with one person."],
         quiz: { q: "What's a common mistake in onboarding design?", options: ["Keeping it short", "Making it too long with too many steps", "Having one clear action per screen", "Ending with a useful first action"], answer: 1 },
         miniProject: "Design, wireframe, and prototype a complete 3-4 screen onboarding flow, tested with at least one real person.",
         summary: "This project applies core UI/UX skills to one of the highest-impact flows in any real product.",
-        revision: "Time yourself clicking through your own onboarding — if it feels slow to you, it'll feel slower to a new user.",
+        revision: "Time yourself clicking through your own onboarding - if it feels slow to you, it'll feel slower to a new user.",
         nextLesson: "Final Project"
       },
       {
@@ -1656,13 +1773,13 @@ const skillCatalog = [
         introduction: "This capstone project is a full redesign of a real app or website flow, presented the way a designer would to a real team.",
         why: "Presenting your reasoning, not just your screens, is what separates a portfolio piece from a real design case study.",
         simpleExplanation: "Pick a real product with a flow you find confusing, research the problem, and redesign it with a clear before/after.",
-        analogy: "This is like a renovation show — showing the 'before', explaining the problems, then revealing the improved 'after'.",
+        analogy: "This is like a renovation show - showing the 'before', explaining the problems, then revealing the improved 'after'.",
         visual: "Problem statement -> research notes -> wireframes -> hi-fi screens -> prototype -> before/after comparison",
         explanation: "Structure your presentation like a case study: what was the problem, what did you learn from research, what did you design, and why. Recommended tool: Figma for the full design, and its 'Present' mode to walk through it as a clickable case study.",
         examples: "'The checkout flow on [product] had 3 competing buttons and unclear error messages. I redesigned it with a single primary action and inline validation, reducing steps from 5 to 3.'",
         interactive: "Choose a real app flow you find confusing and write a one-paragraph problem statement before designing anything.",
         commonMistakes: ["Redesigning without explaining what problem it solves", "Skipping research and jumping straight to visuals", "No before/after comparison to show the improvement"],
-        memoryAid: "Problem, research, design, before/after — that's the shape of a real case study.",
+        memoryAid: "Problem, research, design, before/after - that's the shape of a real case study.",
         exercises: ["Write a clear problem statement for a real flow you want to redesign.", "Wireframe and design the improved flow.", "Build a before/after comparison and a short case study writeup."],
         quiz: { q: "What makes a redesign feel like a real case study, not just pretty screens?", options: ["More colors", "Explaining the problem and reasoning, not just the visuals", "Skipping research to save time", "Longer animations"], answer: 1 },
         miniProject: "Finish a complete redesign case study for a real product flow, including problem statement, research notes, wireframes, final screens, and a before/after comparison.",
@@ -1734,18 +1851,18 @@ const skillCatalog = [
         introduction: "Typography in graphic design is about choosing and pairing fonts that set the right tone and stay easy to read.",
         why: "Font choice alone can make a design feel playful, luxurious, corporate, or trustworthy before a viewer reads a single word.",
         simpleExplanation: "Pair one display font for headlines with one clean, readable font for body text.",
-        analogy: "Typography is like choosing the voice actor for a character — the words matter, but the voice sets the tone.",
+        analogy: "Typography is like choosing the voice actor for a character - the words matter, but the voice sets the tone.",
         visual: "Heading: bold serif or display font\nBody: simple, highly readable sans-serif",
-        explanation: "A safe, reliable pairing is one expressive font for headlines and one neutral, readable font for body text — using more than 2-3 fonts on one design usually feels chaotic. Free resource: Google Fonts (fonts.google.com) has thousands of free, well-made font pairings and pairing suggestions built in.",
+        explanation: "A safe, reliable pairing is one expressive font for headlines and one neutral, readable font for body text - using more than 2-3 fonts on one design usually feels chaotic. Free resource: Google Fonts (fonts.google.com) has thousands of free, well-made font pairings and pairing suggestions built in.",
         examples: "A poster might pair 'Playfair Display' (elegant serif headline) with 'Inter' (clean sans-serif body text) for contrast without clashing.",
-        interactive: "Pick two fonts from Google Fonts — one headline, one body — and mock up a simple poster title and paragraph with them.",
+        interactive: "Pick two fonts from Google Fonts - one headline, one body - and mock up a simple poster title and paragraph with them.",
         commonMistakes: ["Using more than 2-3 fonts in one design", "Pairing two similar fonts that create visual tension instead of contrast", "Choosing a trendy display font for long body text, hurting readability"],
-        memoryAid: "One expressive font for headlines, one quiet font for body text — contrast, not competition.",
-        exercises: ["Find and pair a headline and body font from Google Fonts.", "Mock up a title and paragraph using your chosen pairing.", "Critique a design you admire — identify its font pairing."],
+        memoryAid: "One expressive font for headlines, one quiet font for body text - contrast, not competition.",
+        exercises: ["Find and pair a headline and body font from Google Fonts.", "Mock up a title and paragraph using your chosen pairing.", "Critique a design you admire - identify its font pairing."],
         quiz: { q: "What's a safe rule of thumb for font pairing?", options: ["Use as many fonts as possible", "One expressive headline font + one readable body font", "Only use one font ever", "Match fonts by price"], answer: 1 },
         miniProject: "Design a simple poster or title card using a deliberate 2-font pairing, explaining why you chose it.",
         summary: "Good typography pairs a distinctive headline font with a highly readable body font, using restraint.",
-        revision: "When a design feels chaotic, check the font count first — it's often the culprit.",
+        revision: "When a design feels chaotic, check the font count first - it's often the culprit.",
         nextLesson: "Composition"
       },
       {
@@ -1754,7 +1871,7 @@ const skillCatalog = [
         introduction: "Composition is how elements are arranged on a page so the viewer's eye moves through it in a deliberate order.",
         why: "Good composition determines whether a design feels balanced and guides attention, or feels random and hard to follow.",
         simpleExplanation: "Use alignment, spacing, and grouping so related items feel connected and the most important item stands out.",
-        analogy: "Composition is like arranging furniture in a room — everything has a place that makes the space feel intentional, not cluttered.",
+        analogy: "Composition is like arranging furniture in a room - everything has a place that makes the space feel intentional, not cluttered.",
         visual: "Aligned grid: logo top-left, headline center, CTA bottom-right, consistent margins throughout",
         explanation: "The rule of thirds (dividing a canvas into a 3x3 grid) is a strong starting point for placing focal points off-center. Consistent alignment and generous whitespace do more for a design's polish than most people expect.",
         examples: "A flyer with the headline placed at one of the rule-of-thirds intersections feels more dynamic than one dead-centered.",
@@ -1764,7 +1881,7 @@ const skillCatalog = [
         exercises: ["Redesign a cluttered layout using a 3x3 grid.", "Practice placing a focal point off-center using the rule of thirds.", "Add consistent margins to an existing design."],
         quiz: { q: "What does the rule of thirds help with?", options: ["Choosing colors", "Placing focal points for a dynamic composition", "Picking fonts", "File compression"], answer: 1 },
         miniProject: "Design a simple flyer or social post using the rule of thirds and consistent alignment.",
-        summary: "Composition — alignment, spacing, and focal points — gives a design intentional structure instead of clutter.",
+        summary: "Composition - alignment, spacing, and focal points - gives a design intentional structure instead of clutter.",
         revision: "Before finalizing a design, check for consistent alignment and one clear focal point.",
         nextLesson: "Branding"
       },
@@ -1772,20 +1889,20 @@ const skillCatalog = [
         title: "Branding",
         description: "Apply design choices to a consistent visual identity.",
         introduction: "Branding is applying consistent colors, fonts, and style across everything a business puts out, so it's instantly recognizable.",
-        why: "Consistency builds trust and recognition — a brand that looks different every time feels less credible.",
+        why: "Consistency builds trust and recognition - a brand that looks different every time feels less credible.",
         simpleExplanation: "Define a small, fixed set of colors, fonts, and a logo, then apply them the same way everywhere.",
-        analogy: "A brand identity is like a person's signature style — recognizable even without seeing their name.",
+        analogy: "A brand identity is like a person's signature style - recognizable even without seeing their name.",
         visual: "Logo + 2-3 brand colors + 2 approved fonts + a consistent tone -> applied to social posts, flyers, and web",
         explanation: "Document your brand choices in a simple one-page style sheet: primary/secondary colors with hex codes, approved fonts, and logo usage rules (minimum size, clear space). This keeps every future design consistent, even for someone else using it.",
         examples: "A small bakery's brand kit: warm cream background (#FDF6EC), one accent color (#D9622B), a rounded logo mark, and 'Fraunces' + 'Inter' as its two fonts.",
         interactive: "Create a simple one-page brand style sheet for a fictional small business, with hex codes and font names.",
         commonMistakes: ["Changing colors or fonts inconsistently across different materials", "No documented style sheet, making it hard to stay consistent over time", "Too many colors in the palette (more than 3-4 core colors)"],
-        memoryAid: "Pick a small, fixed set of choices once, then reuse them everywhere — consistency is the whole point.",
+        memoryAid: "Pick a small, fixed set of choices once, then reuse them everywhere - consistency is the whole point.",
         exercises: ["Create a brand style sheet for a fictional business (colors, fonts, logo rules).", "Apply that style sheet to a social media post design.", "Apply the same style sheet to a flyer design and check for consistency."],
         quiz: { q: "Why does brand consistency matter?", options: ["It doesn't matter", "It builds recognition and trust over time", "It saves file storage", "It's only for large companies"], answer: 1 },
         miniProject: "Create a small brand kit (logo concept, 3 colors with hex codes, 2 fonts) and apply it consistently across a social post and a flyer.",
         summary: "Branding is the consistent, deliberate reuse of a small set of visual choices across everything a business produces.",
-        revision: "Write your brand choices down in a simple style sheet — memory alone won't keep things consistent over time.",
+        revision: "Write your brand choices down in a simple style sheet - memory alone won't keep things consistent over time.",
         nextLesson: "Mini Project"
       },
       { title: "Layout Systems", description: "Create clean grids and balance visual hierarchy across a page." },
@@ -1793,11 +1910,11 @@ const skillCatalog = [
         title: "Mini Project",
         description: "Design a social media carousel or one-page flyer.",
         introduction: "This project combines typography, composition, and branding into one real, publishable design piece.",
-        why: "A finished, real design piece — not just isolated exercises — is what proves you can actually apply these skills together.",
+        why: "A finished, real design piece - not just isolated exercises - is what proves you can actually apply these skills together.",
         simpleExplanation: "Design either a multi-slide social media carousel or a one-page flyer using a consistent style throughout.",
-        analogy: "This is where individual design lessons come together into one finished, presentable piece — like a chef plating a full dish.",
+        analogy: "This is where individual design lessons come together into one finished, presentable piece - like a chef plating a full dish.",
         visual: "Slide/section 1: hook headline -> Slide 2-3: supporting content -> Final slide: clear call to action, all sharing the same fonts/colors",
-        explanation: "Recommended free tool: Canva (canva.com) has ready-made carousel and flyer templates you can customize with your own fonts and colors — a fast way to apply what you've learned without starting from a blank canvas. Keep every slide/section visually consistent using the same 2-3 colors and 2 fonts throughout.",
+        explanation: "Recommended free tool: Canva (canva.com) has ready-made carousel and flyer templates you can customize with your own fonts and colors - a fast way to apply what you've learned without starting from a blank canvas. Keep every slide/section visually consistent using the same 2-3 colors and 2 fonts throughout.",
         examples: "A 5-slide carousel: hook slide, 3 content slides with one key point each, and a final 'follow for more' slide, all sharing a consistent color and font system.",
         interactive: "Sketch out your carousel's slide-by-slide content before opening any design tool.",
         commonMistakes: ["Inconsistent styling from slide to slide", "Too much text per slide, hurting readability", "No clear call to action on the final slide"],
@@ -1812,7 +1929,7 @@ const skillCatalog = [
       {
         title: "Final Project",
         description: "Create a complete brand kit or poster campaign.",
-        introduction: "This capstone project is a complete, cohesive design deliverable — a full brand kit or a multi-piece poster campaign.",
+        introduction: "This capstone project is a complete, cohesive design deliverable - a full brand kit or a multi-piece poster campaign.",
         why: "A polished, cohesive multi-piece body of work is what a real portfolio needs, not just single unrelated designs.",
         simpleExplanation: "Build either a complete brand kit (logo, colors, fonts, usage rules, applied to 3+ pieces) or a poster campaign (3+ posters sharing one visual system).",
         analogy: "This is the difference between one nice outfit and a whole coordinated wardrobe that all works together.",
@@ -1821,7 +1938,7 @@ const skillCatalog = [
         examples: "A poster campaign for a fictional music festival: 3 posters (headliner announcement, ticket sale, lineup reveal) sharing the same color palette, fonts, and layout grid.",
         interactive: "Choose your project's concept and write a one-paragraph brief describing who it's for and what feeling it should create.",
         commonMistakes: ["Designing pieces that don't visually match each other", "Skipping the documented style sheet", "Choosing too broad a scope to finish well"],
-        memoryAid: "Same colors, same fonts, same rules across every piece — that consistency is what makes it a 'kit' or 'campaign', not just separate designs.",
+        memoryAid: "Same colors, same fonts, same rules across every piece - that consistency is what makes it a 'kit' or 'campaign', not just separate designs.",
         exercises: ["Write your project brief and choose brand kit vs poster campaign.", "Build and document your core style sheet.", "Apply the system consistently across 3+ finished pieces."],
         quiz: { q: "What separates a 'brand kit' from a few unrelated designs?", options: ["Nothing, they're the same", "A consistent, documented visual system applied across all pieces", "Using more colors in each piece", "Having only one design total"], answer: 1 },
         miniProject: "Finish a complete, cohesive brand kit or poster campaign (3+ pieces) built on one documented visual system.",
@@ -1890,41 +2007,41 @@ const skillCatalog = [
       {
         title: "Lighting",
         description: "Work with natural light to create mood and depth.",
-        introduction: "Light shapes everything in a photo — its mood, texture, and depth — often more than the subject itself.",
+        introduction: "Light shapes everything in a photo - its mood, texture, and depth - often more than the subject itself.",
         why: "The exact same subject can look flat and dull or dramatic and compelling purely based on the lighting.",
         simpleExplanation: "Soft, diffused light (like an overcast sky) is flattering and even; hard, direct light creates strong shadows and contrast.",
-        analogy: "Light is like a spotlight in a theater — where it points and how harsh it is decides what the audience feels.",
+        analogy: "Light is like a spotlight in a theater - where it points and how harsh it is decides what the audience feels.",
         visual: "Golden hour (soft, warm, low-angle) vs. harsh midday sun (hard shadows, high contrast)",
-        explanation: "Golden hour — the hour after sunrise and before sunset — gives soft, warm, flattering light and is a favorite for portraits. Backlighting (light behind the subject) creates silhouettes or a glowing rim-light effect, and can add real drama.",
+        explanation: "Golden hour - the hour after sunrise and before sunset - gives soft, warm, flattering light and is a favorite for portraits. Backlighting (light behind the subject) creates silhouettes or a glowing rim-light effect, and can add real drama.",
         examples: "Shooting a portrait during golden hour with the sun slightly behind the subject creates a warm rim of light around their hair and shoulders.",
         interactive: "Photograph the same object in harsh midday light and again in softer light (shade or overcast) and compare the mood.",
         commonMistakes: ["Shooting portraits in harsh, direct overhead sun, creating unflattering shadows", "Ignoring where the light source is relative to the subject", "Not using shade or a diffuser to soften harsh light"],
-        memoryAid: "Soft light flatters, hard light creates drama — golden hour is the easiest 'good light' to find.",
+        memoryAid: "Soft light flatters, hard light creates drama - golden hour is the easiest 'good light' to find.",
         exercises: ["Shoot the same subject in two different lighting conditions.", "Shoot a photo using backlighting for a silhouette or rim-light effect.", "Find and use shade to soften harsh midday light."],
         quiz: { q: "What does 'golden hour' refer to?", options: ["Midday sun", "The hour after sunrise/before sunset", "Any time it's cloudy", "Studio lighting only"], answer: 1 },
         miniProject: "Shoot a short series of the same subject at three different times of day, comparing how the light changes the mood.",
-        summary: "Light — its softness, direction, and time of day — is one of the strongest tools for shaping a photo's mood.",
+        summary: "Light - its softness, direction, and time of day - is one of the strongest tools for shaping a photo's mood.",
         revision: "Before shooting, notice where the light is coming from and how hard or soft it is.",
         nextLesson: "Editing"
       },
       {
         title: "Editing",
         description: "Refine photos with color, crop, and contrast adjustments.",
-        introduction: "Editing refines a photo after the shot — adjusting crop, exposure, color, and contrast to bring out its best version.",
+        introduction: "Editing refines a photo after the shot - adjusting crop, exposure, color, and contrast to bring out its best version.",
         why: "Even great shots usually benefit from small adjustments; editing is a normal, expected part of the photography process, not 'cheating'.",
-        simpleExplanation: "Adjust exposure (brightness), contrast, and crop first — those changes have the biggest visual impact.",
-        analogy: "Editing is like polishing a rough gem — the shot is the raw material, editing brings out its best form.",
+        simpleExplanation: "Adjust exposure (brightness), contrast, and crop first - those changes have the biggest visual impact.",
+        analogy: "Editing is like polishing a rough gem - the shot is the raw material, editing brings out its best form.",
         visual: "Raw shot -> crop for composition -> adjust exposure/contrast -> adjust color -> final export",
-        explanation: "Free, capable editing tools: Snapseed (mobile, free) and Lightroom's free mobile app both offer real exposure, crop, and color controls. Make small, deliberate adjustments — over-editing (oversaturated colors, extreme contrast) usually looks worse than a light touch.",
+        explanation: "Free, capable editing tools: Snapseed (mobile, free) and Lightroom's free mobile app both offer real exposure, crop, and color controls. Make small, deliberate adjustments - over-editing (oversaturated colors, extreme contrast) usually looks worse than a light touch.",
         examples: "Cropping to remove a distracting background element and slightly boosting contrast can turn a flat photo into a striking one.",
         interactive: "Take one photo you already have and edit it in Snapseed or Lightroom mobile: crop, adjust exposure, adjust color.",
         commonMistakes: ["Over-editing with extreme saturation or contrast", "Not cropping to improve composition after the fact", "Editing on an uncalibrated screen and then viewing it looking very different elsewhere"],
-        memoryAid: "Crop and exposure first — those two changes matter more than any filter.",
-        exercises: ["Edit a photo's crop to improve its composition.", "Adjust exposure and contrast on a flat-looking photo.", "Edit the same photo two ways — subtle vs. heavy — and compare."],
+        memoryAid: "Crop and exposure first - those two changes matter more than any filter.",
+        exercises: ["Edit a photo's crop to improve its composition.", "Adjust exposure and contrast on a flat-looking photo.", "Edit the same photo two ways - subtle vs. heavy - and compare."],
         quiz: { q: "What two edits usually have the biggest impact on a photo?", options: ["Filters and stickers", "Crop and exposure", "File format and size", "Adding text"], answer: 1 },
         miniProject: "Edit a set of 5 photos consistently (same style of crop, exposure, and color adjustments) so they feel like a cohesive set.",
-        summary: "Thoughtful editing — crop, exposure, contrast, color — refines a photo without needing to look 'overdone'.",
-        revision: "When in doubt, edit less — a light, deliberate touch usually beats heavy filters.",
+        summary: "Thoughtful editing - crop, exposure, contrast, color - refines a photo without needing to look 'overdone'.",
+        revision: "When in doubt, edit less - a light, deliberate touch usually beats heavy filters.",
         nextLesson: "Storytelling"
       },
       {
@@ -1933,7 +2050,7 @@ const skillCatalog = [
         introduction: "Photo storytelling is arranging a set of images so together they tell a clearer story than any single photo alone.",
         why: "A cohesive photo series is far more memorable and shareable than a random collection of unrelated shots.",
         simpleExplanation: "Choose one theme or narrative arc, then select and order photos that build that story from start to finish.",
-        analogy: "A photo series is like a short film made of stills — each frame is a beat in the same story.",
+        analogy: "A photo series is like a short film made of stills - each frame is a beat in the same story.",
         visual: "Wide establishing shot -> medium detail shots -> one strong closing image",
         explanation: "A classic structure: start with a wide 'establishing' shot that sets the scene, follow with detail/medium shots that build interest, and end with a strong closing image. Editing out photos that don't serve the theme is just as important as the shots you keep.",
         examples: "A 'morning routine' series: wide shot of the kitchen, a detail shot of coffee being poured, a shot of hands writing in a journal, ending on a shot walking out the door.",
@@ -1943,19 +2060,19 @@ const skillCatalog = [
         exercises: ["Choose a theme and shoot 5-6 photos around it.", "Arrange them in a sequence with a clear beginning and end.", "Cut any photo that doesn't serve the story, even if it's a good shot on its own."],
         quiz: { q: "What's a common mistake in building a photo story?", options: ["Having a clear theme", "Including unrelated photos just because they're good", "Varying the shot types", "Having a strong closing image"], answer: 1 },
         miniProject: "Shoot and sequence a 5-6 photo story around one theme, with a clear beginning, middle, and closing image.",
-        summary: "Photo storytelling is about theme, sequence, and restraint — cutting shots that don't serve the narrative.",
+        summary: "Photo storytelling is about theme, sequence, and restraint - cutting shots that don't serve the narrative.",
         revision: "When arranging a series, ask whether each photo earns its place in the story, not just whether it's a good shot.",
         nextLesson: "Camera Settings"
       },
       {
         title: "Camera Settings",
         description: "Adjust settings to make your photos more intentional and sharp.",
-        introduction: "Understanding aperture, shutter speed, and ISO — the exposure triangle — lets you shoot intentionally instead of relying on full auto.",
+        introduction: "Understanding aperture, shutter speed, and ISO - the exposure triangle - lets you shoot intentionally instead of relying on full auto.",
         why: "Manual control lets you decide exactly what's sharp, how much light comes in, and whether motion is frozen or blurred.",
         simpleExplanation: "Aperture controls background blur, shutter speed controls motion blur, and ISO controls brightness in low light.",
         analogy: "Aperture is like a pupil widening in the dark, shutter speed is how long the shutter 'blinks', and ISO is like turning up a room's light sensitivity.",
         visual: "Aperture f/1.8 (blurry background) vs f/11 (everything sharp)\nShutter 1/1000s (frozen motion) vs 1/10s (motion blur)",
-        explanation: "A low f-number (like f/1.8) gives a shallow depth of field — great for portraits with a blurry background. Fast shutter speeds (1/500s+) freeze motion; slow ones (1/30s or slower) create intentional blur. Higher ISO brightens low-light shots but adds visible grain, so it's a tradeoff.",
+        explanation: "A low f-number (like f/1.8) gives a shallow depth of field - great for portraits with a blurry background. Fast shutter speeds (1/500s+) freeze motion; slow ones (1/30s or slower) create intentional blur. Higher ISO brightens low-light shots but adds visible grain, so it's a tradeoff.",
         examples: "Shooting a portrait at f/2.0 blurs the background nicely; shooting a sports action shot needs a fast shutter like 1/1000s to freeze motion.",
         interactive: "If your camera or phone has manual/pro mode, try shooting the same subject at a wide aperture and a narrow one and compare the background blur.",
         commonMistakes: ["Using auto mode exclusively and never learning what the settings actually do", "Using a slow shutter speed handheld, causing accidental blur", "Cranking ISO too high in low light, adding excessive grain"],
@@ -1973,7 +2090,7 @@ const skillCatalog = [
         introduction: "This project combines lighting, editing, storytelling, and camera settings into one real, cohesive photo series.",
         why: "A finished, edited series proves you can apply these skills together, not just execute individual techniques in isolation.",
         simpleExplanation: "Pick one theme (texture, motion, morning light, a single color) and shoot and edit 5-8 photos exploring it.",
-        analogy: "This is where individual technique practice becomes a real, presentable body of work — like a short film after learning individual camera moves.",
+        analogy: "This is where individual technique practice becomes a real, presentable body of work - like a short film after learning individual camera moves.",
         visual: "Theme -> shoot 8-10 raw photos -> select the best 5-8 -> edit consistently -> sequence into a series",
         explanation: "Shoot more than you need (8-10+ shots) so you have real options when selecting. Edit the chosen photos with a consistent style (similar tone, contrast) so the set feels cohesive, and sequence them with intention using what you learned about storytelling.",
         examples: "A 'texture' series might include close-ups of tree bark, cracked pavement, and woven fabric, all edited with similar warm, high-contrast tones.",
@@ -1984,19 +2101,19 @@ const skillCatalog = [
         quiz: { q: "Why shoot more photos than you think you'll need?", options: ["To fill up storage", "To have real options when selecting the best set", "It's required by the camera", "It doesn't matter"], answer: 1 },
         miniProject: "Shoot, select, and edit a cohesive 5-8 photo series around one clear theme.",
         summary: "This project turns individual photography skills into one real, cohesive, edited series.",
-        revision: "Review your final set together, side by side — do they feel like they belong to the same series?",
+        revision: "Review your final set together, side by side - do they feel like they belong to the same series?",
         nextLesson: "Final Project"
       },
       {
         title: "Final Project",
         description: "Create a coherent photo story for a portfolio or social post.",
         introduction: "This capstone project is a polished, complete photo story ready to share in a portfolio or as a social media post.",
-        why: "A finished, shareable photo story is the strongest real proof of photography skill — stronger than any single great shot.",
+        why: "A finished, shareable photo story is the strongest real proof of photography skill - stronger than any single great shot.",
         simpleExplanation: "Plan, shoot, edit, and sequence a complete photo story (6-10 images) around a theme you genuinely care about.",
         analogy: "This is the difference between practicing scales and performing a finished piece for an audience.",
         visual: "Concept -> shot list -> shoot -> select best shots -> edit consistently -> sequence -> publish",
-        explanation: "Start with a short concept and a rough shot list (what shots you'll need: wide, detail, closing) before shooting. After editing and sequencing, publish it somewhere real — Instagram, a personal portfolio site, or even a simple PDF — so it exists as a finished, shareable piece.",
-        examples: "A 'my neighborhood in the morning' story: wide street shot, a coffee shop detail, people commuting, ending on a quiet closing image — published as an Instagram carousel.",
+        explanation: "Start with a short concept and a rough shot list (what shots you'll need: wide, detail, closing) before shooting. After editing and sequencing, publish it somewhere real - Instagram, a personal portfolio site, or even a simple PDF - so it exists as a finished, shareable piece.",
+        examples: "A 'my neighborhood in the morning' story: wide street shot, a coffee shop detail, people commuting, ending on a quiet closing image - published as an Instagram carousel.",
         interactive: "Write your project's concept and a rough shot list of 6-8 shots before you start shooting.",
         commonMistakes: ["Shooting without any plan or shot list", "Never actually publishing the finished piece anywhere", "Including technically good shots that don't fit the story's theme"],
         memoryAid: "Plan the shot list, shoot with intention, edit consistently, and actually publish it somewhere.",
@@ -2064,24 +2181,1985 @@ function createCourse(id, title, category, level, description, outcome) {
 }
 
 [
-  ["mathematics", "Mathematics", "Academic", "Beginner", "Strengthen problem solving with clear methods and peer explanation.", "Solve and explain a set of university-level practice problems."],
+  ["social-media-clipping", "Social Media Video Clipping", "Creative", "Beginner", "Turn long-form videos into focused, branded short clips for modern social platforms.", "Publish a three-platform short clip package with captions and a retention review."],
   ["public-speaking", "Public Speaking", "Communication", "Beginner", "Build confidence, structure, and presence for presentations.", "Deliver a clear five-minute presentation with peer feedback."],
-  ["video-editing", "Video Editing", "Creative", "Beginner", "Plan, cut, refine, and publish compelling short videos.", "Edit a polished one-minute video story."]
-  ,["html", "HTML", "Development", "Beginner", "Learn the semantic structure that makes every web page readable and accessible.", "Publish a complete multi-section HTML profile page."],
-  ["css", "CSS", "Development", "Beginner", "Style pages with modern layouts, responsive design, and purposeful motion.", "Create a responsive, polished web interface."],
-  ,["kotlin", "Kotlin", "Development", "Beginner", "Learn Kotlin syntax, object-oriented thinking, and Android-ready foundations.", "Build a small Kotlin console application."],
+  ["video-editing", "Video Editing", "Creative", "Beginner", "Plan, cut, refine, and publish compelling short videos.", "Edit a polished one-minute video story."],
+  ["business-strategies", "Business Strategies", "Business", "Beginner", "Turn opportunities into practical plans by defining a customer, testing assumptions, and measuring results.", "Create and present a one-page business strategy and validation plan."],
+  ["self-improvement", "Self Improvement", "Personal Growth", "Beginner", "Build habits, reflect with intention, and use measurable routines to improve study, work, and wellbeing.", "Complete a four-week personal improvement plan with weekly reviews."],
+  ["kotlin", "Kotlin", "Development", "Beginner", "Learn Kotlin syntax, object-oriented thinking, and Android-ready foundations.", "Build a small Kotlin console application."],
   ["mobile-app-development", "Mobile App Development", "Development", "Intermediate", "Design and build mobile experiences that solve a real user need.", "Prototype and present a working mobile app concept."],
   ["entrepreneurship", "Entrepreneurship", "Business", "Beginner", "Validate ideas, understand customers, and plan a small sustainable venture.", "Create and pitch a one-page student startup plan."],
   ["communication-skills", "Communication Skills", "Communication", "Beginner", "Communicate clearly in conversations, writing, and collaborative work.", "Deliver a concise, confident professional message and presentation."]
 ].forEach((course) => skillCatalog.push(createCourse(...course)));
+
+const standardToolMap = {
+  "AI Automation": "Make.com, Zapier, n8n, or a ChatGPT / Claude / Gemini workflow",
+  "AI Prompt Engineering": "ChatGPT, Claude, Gemini, or another free AI assistant",
+  "Social Media Video Clipping": "CapCut, Adobe Express, Descript, or DaVinci Resolve",
+  "Business Strategies": "Google Docs or Sheets, Canva, and a simple survey form",
+  "Communication Skills": "Google Docs, a phone voice recorder, and a peer",
+  "Entrepreneurship": "Google Docs, Forms, Sheets, and a no-payment prototype",
+  "Graphic Design": "Figma or Canva",
+  "HTML & CSS": "VS Code with Live Server or CodePen",
+  "JavaScript": "VS Code or CodePen plus browser DevTools",
+  "Kotlin": "Kotlin Playground or Android Studio",
+  "Mobile App Development": "Figma or Penpot with phone preview",
+  "Photography": "a phone camera and Snapseed or Lightroom Mobile",
+  "Public Speaking": "a phone recorder, timer, and presentation tool",
+  "Python": "Google Colab or VS Code with Python",
+  "Self Improvement": "a notes app or paper journal",
+  "UI/UX Design": "Figma or Penpot",
+  "Video Editing": "Clipchamp, CapCut, or DaVinci Resolve"
+};
+
+const standardCurriculumBlueprints = {
+  "AI Automation": {
+    level: "Intermediate", time: "4 weeks",
+    description: "Build safe, repeatable AI workflows for drafting, summarizing, routing, and reviewing repetitive work.",
+    intro: "Learn to identify automation opportunities, design reliable prompts, connect repeatable steps, and keep useful human review in the loop.",
+    outcome: "Ship a documented AI-assisted workflow that saves measurable time and preserves quality.",
+    lessons: [
+      { title: "Automation Foundations", focus: "Where AI automation helps, where it does not, and how to measure a useful result.", examples: ["Example 1: A weekly meeting-summary workflow turns notes into decisions and owners.", "Example 2: A support inbox workflow drafts labels and replies, while a human approves sensitive cases.", "Example 3: A broken spreadsheet workflow is corrected before automation instead of making bad data faster."] },
+      { title: "Prompt Systems", focus: "Writing structured prompts with a role, context, task, constraints, and output contract.", examples: ["Example 1: A vague prompt becomes a three-part summary contract.", "Example 2: A support prompt always returns category, urgency, and draft action.", "Example 3: A JSON output is rejected when required fields are missing."] },
+      { title: "Workflow Mapping", focus: "Turning a real process into inputs, decisions, actions, checks, and human approval gates.", examples: ["Example 1: A five-step invoice review is mapped before any tool is chosen.", "Example 2: Repeated classification is separated from high-stakes judgment.", "Example 3: A failure path returns work to a person instead of silently failing."] },
+      { title: "AI Content Operations", focus: "Producing drafts, summaries, email, reports, and reusable content without losing factual accuracy.", examples: ["Example 1: Raw field notes become a stakeholder-ready report.", "Example 2: A 20-page brief becomes a cited executive summary.", "Example 3: A customer email is adapted for tone without changing policy facts."] },
+      { title: "Automation Tools and Integrations", focus: "Choosing accessible tools and connecting triggers, actions, storage, and notifications safely.", examples: ["Example 1: A form submission triggers a generated brief.", "Example 2: A scheduled spreadsheet check produces a report.", "Example 3: An untrusted tool call is blocked and logged for review."] },
+      { title: "Evaluation and Human Control", focus: "Testing outputs, measuring quality, managing drift, privacy, and approval.", examples: ["Example 1: A test set exposes incorrect urgency labels.", "Example 2: A high-risk action requires explicit approval.", "Example 3: Quality is measured before and after prompt revision."] },
+      { title: "Capstone: Automate a Real Workflow", focus: "Documenting and presenting a complete workflow with evidence of time saved and quality preserved.", examples: ["Example 1: Meeting notes become a shared action tracker.", "Example 2: Customer requests become reviewed drafts.", "Example 3: A portfolio case study shows baseline, result, and limitations."] }
+    ]
+  },
+  "AI Prompt Engineering": {
+    level: "Beginner", time: "3 weeks",
+    description: "Write precise prompts, test variants, and improve AI responses for study, work, research, and creative tasks.",
+    intro: "Learn a repeatable prompting method that combines audience, context, constraints, examples, verification, and iteration.",
+    outcome: "Create a reusable prompt toolkit with tested patterns and clear quality checks.",
+    lessons: [
+      { title: "Prompt Structure", focus: "Task, context, audience, format, and success criteria.", examples: ["Example: a vague request becomes a specified lesson-plan task.", "Example: a 100-word response is constrained for a beginner.", "Example: output format is defined as a table."] },
+      { title: "Context and Constraints", focus: "Adding only useful context while avoiding ambiguity and sensitive data.", examples: ["Example: a summary is tailored to a new employee.", "Example: tone is set to direct and supportive.", "Example: unknown facts are marked rather than invented."] },
+      { title: "Examples and Roles", focus: "Using examples and expert roles to shape consistent output.", examples: ["Example: two sample rewrites define voice.", "Example: a reviewer role checks a policy.", "Example: a tutor role teaches before answering."] },
+      { title: "Evaluation and Iteration", focus: "Comparing outputs, identifying misses, and refining one constraint at a time.", examples: ["Example: version A and B are scored for completeness.", "Example: a missing risk is added to the follow-up.", "Example: the final prompt is saved as a template."] },
+      { title: "Reasoning and Verification", focus: "Requesting assumptions, evidence, limitations, and independent checks.", examples: ["Example: a response includes confidence and source gaps.", "Example: two answers are checked for contradictions.", "Example: the user verifies facts in primary sources."] },
+      { title: "Capstone Prompt Toolkit", focus: "Packaging tested prompts for recurring writing, study, and planning tasks.", examples: ["Example: a study prompt library.", "Example: a client-writing template.", "Example: a research-review checklist."] }
+    ]
+  },
+  "Business Strategies": {
+    level: "Intermediate", time: "4 weeks",
+    description: "Turn customer problems into clear strategies, testable offers, measurable experiments, and practical decisions.",
+    intro: "Learn market evidence, value propositions, competitive positioning, unit economics, and a disciplined validation loop.",
+    outcome: "Present a one-page strategy and a small validation experiment with a measurable decision threshold.",
+    lessons: [
+      { title: "Customer and Problem Discovery", focus: "Finding a real problem and describing it in evidence-based language.", examples: ["Example: interviews reveal a scheduling symptom rather than the real problem.", "Example: a segment is narrowed from students to evening shift students.", "Example: a problem statement avoids presuming a solution."] },
+      { title: "Value Proposition", focus: "Matching benefits to a clearly selected customer and need.", examples: ["Example: a feature list becomes a customer outcome.", "Example: a weak promise is replaced by an observable result.", "Example: willingness to help is distinguished from willingness to pay."] },
+      { title: "Market and Positioning", focus: "Understanding alternatives, differentiation, and a focused message.", examples: ["Example: a competitor map compares outcomes rather than brand names.", "Example: a position uses an underserved niche.", "Example: the message is tested by a first-time reader."] },
+      { title: "Business Model and Economics", focus: "Connecting value, channel, cost, revenue, and simple unit economics.", examples: ["Example: a subscription is tested against delivery cost.", "Example: a referral channel has a measurable acquisition cost.", "Example: a sensitive assumption is highlighted before scaling."] },
+      { title: "Strategy and Experiments", focus: "Choosing priorities and designing the smallest useful test.", examples: ["Example: a landing-page test measures comprehension.", "Example: a concierge pilot measures retention.", "Example: a decision rule prevents misleading results."] },
+      { title: "Measurement and Adaptation", focus: "Selecting metrics, reviewing evidence, and deciding to continue or stop.", examples: ["Example: vanity traffic is separated from activated users.", "Example: a cohort trend reveals a retention issue.", "Example: a post-test review updates the strategy."] },
+      { title: "Capstone Strategy Brief", focus: "Presenting the problem, offer, model, experiment, evidence, and next decision.", examples: ["Example: a one-page plan for a campus service.", "Example: a five-minute investor-style explanation.", "Example: an explicit list of risks and unknowns."] }
+    ]
+  },
+  "Communication Skills": {
+    level: "Beginner", time: "3 weeks",
+    description: "Communicate clearly in conversation, writing, presentations, conflict, and team collaboration.",
+    intro: "Build audience awareness, message structure, listening, feedback, and respectful action-oriented communication.",
+    outcome: "Deliver a clear professional message and receive or give specific feedback.",
+    lessons: [
+      {
+        title: "Audience and Purpose", focus: "Choose the purpose, audience, context, and requested action before composing a message.",
+        why: "Communication becomes efficient when the receiver can identify the meaning and next step quickly.",
+        simpleExplanation: "Name: who must know, what they must understand, what they must do, and by when.",
+        visual: "Audience -> Purpose -> Main point -> Evidence -> Requested action",
+        examples: [
+          "Before: \"Can you help with the project?\" After: \"Please review the three budget figures and reply with approval by Friday 2 p.m.\"",
+          "A manager needs a 30-second status: result, risk, decision. A teammate needs exact next steps.",
+          "Good: \"The lab changes the deadline by 24 hours.\" Poor: \"There may be a scheduling concern.\""
+        ],
+        practice: "Open Google Docs or a notes app. Paste or rewrite one real low-risk message. Label audience, purpose, evidence, and action. Then ask a peer to state the expected next step.",
+        steps: ["Write the audience and desired action.", "Put the main point in the first sentence.", "Add only evidence needed to decide.", "Name a deadline or clear owner.", "Read it aloud and cut repeated wording."],
+        exercises: ["Rewrite a vague request for a teammate.", "Create two versions for a manager and a peer.", "Remove every sentence that does not change understanding or action."],
+        checks: [
+          { q: "A message says, \"Please look at the report.\" What is missing?", options: ["A greeting", "A specific action and decision deadline", "A longer opening", "The sender's name"], answer: 1, explanation: "The receiver does not know what to inspect or when." },
+          { q: "Which sentence is the strongest opening?", options: ["I wanted to discuss something", "The deadline is moving to Friday, so I need approval today", "I hope this finds you well", "This is a long story"], answer: 1, explanation: "It states the changed fact and required response immediately." },
+          { q: "Which order usually serves a professional update?", options: ["Evidence, result, then purpose", "Result and purpose first, then evidence and action", "Stories first, action never", "Action first, nothing else"], answer: 1, explanation: "Busy readers understand the outcome and needed response first." }
+        ],
+        finish: ["Identify audience, purpose, and action before writing.", "Lead with the result or decision.", "Use only evidence that helps the receiver act.", "The next lesson turns the idea into structured writing."]
+      },
+      {
+        title: "Structured Writing",
+        focus: "Build concise messages with a clear opening, evidence, action, and close.",
+        why: "A predictable structure lets readers scan, trust, and respond without hunting for meaning.",
+        simpleExplanation: "Use: Context -> Main point -> Evidence -> Action -> Close.",
+        visual: "Subject: [clear result]\nOpening: What changed\nEvidence: The facts\nAction: What is needed\nClose: Owner and deadline",
+        examples: [
+          "Weak: \"I am writing about the meeting.\" Strong: \"The meeting moved to Thursday at 10 a.m.; please confirm attendance by noon Tuesday.\"",
+          "Status: \"Prototype testing found two blockers. The login issue affects 4 of 10 users. I recommend delaying release and assigning one fix to Maya.\"",
+          "Request: \"Can we meet?\" becomes \"Can we meet 20 minutes Friday to choose the onboarding screen? I will share two options before the call.\""
+        ],
+        practice: "Open Google Docs. Rewrite one email or project update using the five-part structure. Limit it to 120 words. Paste an acceptance checklist and remove sentences that fail the checklist.",
+        steps: ["Write a specific subject or opening.", "State the main point.", "Add two pieces of evidence maximum.", "Request one clear action.", "Name an owner or deadline and proofread aloud."],
+        exercises: ["Rewrite a circular email as one direct paragraph plus one action list.", "Convert a status report into: result, risk, next step.", "Ask a peer to underline the action and deadline."],
+        checks: [
+          { q: "A message has three paragraphs of background and the request at the end. What should change?", options: ["Move the request or decision to the opening", "Remove the receiver", "Add more background", "Use more jargon"], answer: 0, explanation: "Readers decide and act faster when the key need comes first." },
+          { q: "Which evidence is strongest for a delay?", options: ["Everyone is busy", "We found 4 login failures in 10 test sessions", "The team feels concerned", "We probably need time"], answer: 1, explanation: "Specific observations are more decision-ready than feelings or claims." },
+          { q: "A strong close includes:", options: ["A vague hope", "Owner, response, and deadline", "Only a signature", "Another long explanation"], answer: 1, explanation: "A close converts understanding into a trackable action." }
+        ],
+        finish: ["Use Context, Main point, Evidence, Action, Close.", "Keep background subordinate to the decision.", "Make ownership and timing explicit.", "The next lesson applies this clarity to listening."]
+      },
+      {
+        title: "Active Listening",
+        focus: "Use clarification and paraphrasing to confirm meaning before responding.",
+        why: "Listening prevents people from solving a different problem or reacting to assumptions.",
+        simpleExplanation: "Receive -> reflect -> clarify -> confirm -> respond.",
+        visual: "Speaker: idea\nListener: \"It sounds like... Did I understand...?\"\nSpeaker: \"Not exactly...\"\nListener: correct summary",
+        examples: [
+          "\"I am worried we are behind\" becomes \"Are you worried about the deadline, the quality, or both?\"",
+          "Paraphrase: \"You need the first draft Friday, and the research is the current blocker.\"",
+          "Clarify: \"When you say immediate, do you mean today or by the next working session?\""
+        ],
+        practice: "Record a two-minute role-play or practice with a peer. Listener: paraphrase, ask one neutral question, and confirm. Switch roles. Do not offer a solution until confirmation is complete.",
+        steps: ["Pause before responding.", "Use the speaker's words to summarize.", "Separate facts from interpretations.", "Ask one open question.", "Confirm the summary before proposing a solution."],
+        exercises: ["Paraphrase a colleague's concern in 20 words.", "Ask a neutral clarifying question.", "Identify a fact and an assumption in a difficult conversation."],
+        checks: [
+          { q: "A colleague says, \"The plan is bad.\" What is the best next response?", options: ["Defend the plan", "Ask what outcome or detail concerns them", "Agree publicly", "Ignore it"], answer: 1, explanation: "A neutral question reveals the specific issue behind a broad judgment." },
+          { q: "A listener asks, \"Are you saying you need the draft today?\" This is:", options: ["A useful confirmation", "A personal accusation", "A new decision", "A completed solution"], answer: 0, explanation: "It tests understanding and invites correction." },
+          { q: "What should happen before proposing a solution?", options: ["Confirm the problem being discussed", "Talk about yourself", "Assume intent", "End the conversation"], answer: 0, explanation: "Solution quality depends on confirming the real need." }
+        ],
+        finish: ["Receive before reacting.", "Reflect facts and meaning.", "Use neutral clarification.", "The next lesson uses clarity for feedback and disagreement."]
+      },
+      {
+        title: "Feedback and Conflict",
+        focus: "Give behavior-specific feedback and respond to disagreement around a shared goal.",
+        why: "Respectful conflict produces change without damaging trust or hiding important issues.",
+        simpleExplanation: "Situation -> observable behavior -> impact -> request -> check.",
+        visual: "When [context] happened,\nI observed [behavior].\nThe impact was [effect].\nCould we [request]?\nWhat do you see?",
+        examples: [
+          "Behavior: \"In Tuesday's review, the data slide was missing the source.\"",
+          "Impact: \"That made the recommendation difficult to verify.\"",
+          "Request: \"Could you add the source and a note by Thursday? What capacity do you have?\""
+        ],
+        practice: "Use the situation-behavior-impact-request framework to prepare one piece of feedback. Avoid personality labels. Share it with a peer and revise for fairness and specificity.",
+        steps: ["Describe the context without exaggeration.", "State what was observable.", "Explain impact on a task or relationship.", "Request a specific change.", "Invite the other person's view."],
+        exercises: ["Rewrite character criticism as behavior feedback.", "Practice a calm disagreement that restates the shared goal.", "Identify one issue that should be discussed privately."],
+        checks: [
+          { q: "Which feedback is most useful?", options: ["You are careless", "You missed the source in two slides; it made the figures hard to verify; please add it by Friday", "This is terrible", "Try harder"], answer: 1, explanation: "It names behavior, impact, and a clear next action." },
+          { q: "The person disagrees. What improves the conversation?", options: ["Raise your voice", "Restate their point and ask what evidence they see", "End the relationship", "Demand agreement"], answer: 1, explanation: "Restating and evidence-seeking keep disagreement constructive." },
+          { q: "Which request is measurable?", options: ["Communicate better", "Send a 3-line update every Monday", "Be nicer", "Try"], answer: 1, explanation: "Format and frequency create a clear behavior." }
+        ],
+        finish: ["Describe behavior, not character.", "Explain impact and make a specific request.", "Invite perspective and preserve dignity.", "The next lesson turns communication into presentation."]
+      },
+      {
+        title: "Presentations and Visual Talk",
+        focus: "Create a short talk with one message, supporting evidence, useful visuals, and a clear close.",
+        why: "Audience attention is limited; structure and visual hierarchy make a talk memorable.",
+        simpleExplanation: "Hook -> Point -> Proof -> Implication -> Action.",
+        visual: "Slide 1: Message\nSlide 2: Evidence\nSlide 3: Implication\nSlide 4: Action",
+        examples: [
+          "Hook: \"We reduced signup time from 8 minutes to 3.\"",
+          "Visual: one graph of before and after rather than six overlapping charts.",
+          "Close: \"Approve the prototype test today; we will report the result Friday.\""
+        ],
+        practice: "Build a four-slide deck or text outline. Present for five minutes. Record it. Remove one repeated sentence, add one clear visual, and ask the listener to repeat the main message.",
+        steps: ["Write one sentence describing the audience takeaway.", "Choose three evidence points maximum.", "Make one visual for each point.", "Rehearse aloud at the time limit.", "Close with a specific action."],
+        exercises: ["Turn a 300-word report into a four-slide talk.", "Describe one chart without using it as a text dump.", "Rehearse the opening and close first."],
+        checks: [
+          { q: "A slide repeats every sentence from the speaker's script. It is:", options: ["Useful", "A text-heavy visual that competes for attention", "Accessible", "More persuasive"], answer: 1, explanation: "A visual should clarify or emphasize, not duplicate the spoken text." },
+          { q: "What makes a talk memorable?", options: ["More slides", "One main idea with clear evidence and action", "Faster speaking", "Technical detail alone"], answer: 1, explanation: "A central message gives the audience a stable point to remember." },
+          { q: "If a listener cannot repeat the main message, what should change?", options: ["Add more information", "Clarify and repeat the central point", "Speak faster", "Use more jargon"], answer: 1, explanation: "Understanding is the core presentation outcome." }
+        ],
+        finish: ["Build the talk around one takeaway.", "Use visuals to reduce rather than repeat detail.", "Rehearse for pace and a clear close.", "The final package combines all five skills."]
+      },
+      {
+        title: "Capstone Communication Package",
+        focus: "Create a written message, live briefing, and feedback record for one real project.",
+        why: "A complete communication package shows the audience, medium, evidence, and response loop work together.",
+        simpleExplanation: "One project -> one audience plan -> one written message -> one briefing -> one verified action.",
+        visual: "Written message + five-minute briefing + feedback note\nGoal: same understanding across every channel",
+        examples: [
+          "Project status: update email, 5-minute meeting talk, decision list.",
+          "Difficult request: written context, private conversation, agreed action.",
+          "Team proposal: evidence summary, risk, owner, and deadline."
+        ],
+        practice: "Choose a real low-risk project. Create: 1) a 100-word written update, 2) a 5-minute talk outline, 3) a two-question feedback sheet, and 4) an action list. Deliver the package to one peer.",
+        steps: ["Define audience and success.", "Write the main message.", "Create a brief presentation.", "Deliver and collect specific feedback.", "Revise and record the next action."],
+        exercises: ["Write and present the same project idea two ways.", "Ask a peer to identify the purpose and action.", "Revise one weak part and explain why."],
+        checks: [
+          { q: "What proves a communication package works?", options: ["It contains many slides", "The audience understands and can act", "It is grammatically perfect only", "It uses technical words"], answer: 1, explanation: "The real outcome is shared understanding and action." },
+          { q: "What should feedback ask about?", options: ["Only whether it was nice", "Clarity, evidence, action, and tone", "Nothing", "The writer's personality"], answer: 1, explanation: "Those dimensions create actionable improvement." },
+          { q: "If each channel says something different, what is missing?", options: ["More channels", "A consistent message hierarchy", "A longer signature", "Better decoration"], answer: 1, explanation: "Channels should reinforce one audience-centered message." }
+        ],
+        finish: ["Align message, evidence, and action across channels.", "Use listening and feedback to verify understanding.", "Document the next step and owner.", "Continue with Entrepreneurship for customer and venture communication."]
+      }
+    ]
+  },
+  "Entrepreneurship": {
+    level: "Beginner", time: "4 weeks",
+    description: "Validate problems, shape an offer, test it safely, and build a sustainable small venture experiment.",
+    intro: "Learn evidence before assumptions: customer discovery, value, feasibility, simple economics, and disciplined testing.",
+    outcome: "Create and pitch a one-page student venture experiment.",
+    lessons: [
+      {
+        title: "Finding a Real Problem",
+        focus: "Identify a meaningful customer problem and validate it with ethical, evidence-based discovery.",
+        why: "Building a solution before confirming the problem creates a strong product for a weak need.",
+        simpleExplanation: "Problem evidence: frequency + consequence + existing workaround + willingness to change.",
+        visual: "Observe -> Ask neutral questions -> Find patterns -> Write problem statement",
+        examples: [
+          "Weak problem: \"Students need a better app.\" Evidence: six students repeatedly lost class notes, missing 3+ deadlines.",
+          "Neutral question: \"How do you currently organize reading deadlines?\" Leading question: \"Wouldn't an app help?\"",
+          "Problem statement: \"Commuting students miss submission windows because deadlines are scattered across chat and portals.\""
+        ],
+        practice: "Create an interview guide with consent, 5 neutral questions, and a way to record anonymized notes. Interview 3 adults or peers and look for repeated consequences, workarounds, and priorities.",
+        steps: ["Choose a bounded problem area.", "Ask permission before recording or quoting.", "Ask for recent behavior before opinions.", "Record repeated frequency and consequence.", "Write an evidence-based problem statement."],
+        exercises: ["Remove three leading questions from an interview guide.", "Group interview notes into one repeated pattern.", "Write a problem statement that does not name a solution."],
+        checks: [
+          { q: "What is strongest evidence of a problem?", options: ["A founder wants it", "Repeated behavior and consequence from several users", "A social media trend", "One hypothetical idea"], answer: 1, explanation: "Repeated observed behavior shows a more reliable need." },
+          { q: "Which question is neutral?", options: ["Do not you hate this process?", "How did you handle the deadline last week?", "Would an app solve this?", "This is annoying, right?"], answer: 1, explanation: "It asks for recalled behavior instead of installing an answer." },
+          { q: "A problem statement should:", options: ["Presume the solution", "Name the user, situation, need, and consequence", "List every idea", "Hide uncertainty"], answer: 1, explanation: "A good statement focuses the evidence and leaves solutions open." }
+        ],
+        finish: ["Validate behavior, consequence, and workaround.", "Use neutral interviews and consent.", "Turn evidence into a solution-neutral problem.", "Next: translate the problem into an offer."]
+      },
+      {
+        title: "Value and Offer",
+        focus: "Translate a validated need into a customer outcome and a believable offer.",
+        why: "Features are easy to describe; customers buy or adopt the change they expect.",
+        simpleExplanation: "Selected customer + desired outcome + key benefit + proof + constraint.",
+        visual: "Feature -> Customer outcome -> Evidence -> Promise",
+        examples: [
+          "Feature: CSV upload. Outcome: \"Turn a messy expense sheet into a 10-minute report.\"",
+          "Weak promise: \"Save time.\" Stronger: \"Reduce weekly report preparation from 90 minutes to 30.\"",
+          "Offer: \"We'll organize one monthly expense report for free during a four-week trial, with no account required.\""
+        ],
+        practice: "Write three one-sentence offers for one problem. Include customer, current situation, outcome, and first step. Test them with three people using a single comprehension question.",
+        steps: ["Choose one narrow customer segment.", "State the desired outcome.", "Remove feature-only language.", "Name a believable proof or test.", "Ask a reader what they understand."],
+        exercises: ["Convert five features into customer outcomes.", "Write a 20-word value proposition.", "Create a no-payment pilot offer for one week."],
+        checks: [
+          { q: "Which statement is most customer-centered?", options: ["Our platform has 15 features", "We help part-time students reduce missed deadlines", "We used modern technology", "We want to grow fast"], answer: 1, explanation: "It names a customer, outcome, and relevant context." },
+          { q: "What makes a promise more credible?", options: ["A larger claim", "A measurable outcome and test", "No proof", "More jargon"], answer: 1, explanation: "A measurable claim can be observed and questioned." },
+          { q: "A feature becomes a benefit when:", options: ["It has a technical name", "It explains the change for the customer", "It has a nice icon", "It is on the homepage"], answer: 1, explanation: "Value is defined by the customer's changed situation." }
+        ],
+        finish: ["Define customer, outcome, and proof.", "Prefer observable benefits over feature lists.", "Test comprehension before building.", "Next: choose a reachable segment and channel."]
+      },
+      {
+        title: "Customers and Channels",
+        focus: "Choose a specific segment and a respectful, reachable distribution channel.",
+        why: "Broad audiences create expensive guessing and weak messaging.",
+        simpleExplanation: "Segment = people with a shared problem and context. Channel = a legitimate place and behavior to reach them.",
+        visual: "Need overlap + access + urgency -> priority segment -> testable channel",
+        examples: [
+          "Segment: commuting students who submit weekly team reports.",
+          "Channel: a campus study group with permission, not unsolicited mass messaging.",
+          "Screening: 3 qualifying questions, not publicly profiling sensitive groups."
+        ],
+        practice: "Create a segment table with need, frequency, reach, urgency, and channel. Choose one segment and one channel. Draft a 40-word outreach message that explains consent and the purpose.",
+        steps: ["Write segment characteristics.", "Estimate whether you can reach them.", "Check urgency and problem frequency.", "Choose one channel for a test.", "Avoid collecting sensitive or unnecessary data."],
+        exercises: ["Narrow a broad audience to one segment.", "Compare two channels for cost and trust.", "Write a respectful opt-in research message."],
+        checks: [
+          { q: "Which segment is more testable?", options: ["Everyone", "First-year students with weekly group submissions", "People who like apps", "The internet"], answer: 1, explanation: "It is specific enough to reach and observe." },
+          { q: "A good channel should be:", options: ["Reachable and legitimate for the audience", "The cheapest unknown method", "A mass list scraped elsewhere", "A sensitive data source"], answer: 0, explanation: "Consent and fit matter for trust and test quality." },
+          { q: "Which outreach data is excessive?", options: ["Preferred research time", "Publicly shared work challenge", "Medical or financial records unrelated to the test", "Consent choice"], answer: 2, explanation: "Collect only data needed for the test." }
+        ],
+        finish: ["Choose a specific, reachable segment.", "Use legitimate channels and consent.", "Start with one channel to isolate evidence.", "Next: understand cost and sustainability."]
+      },
+      {
+        title: "Economics and Sustainability",
+        focus: "Estimate cost, price, capacity, and the simplest unit economics needed to decide.",
+        why: "An attractive idea can fail if delivery cost, time, or capacity is not understood.",
+        simpleExplanation: "Revenue per unit - variable cost per unit = contribution; contribution must support fixed effort and growth.",
+        visual: "Price - direct cost = contribution\nAvailable capacity ÷ work per customer = delivery limit",
+        examples: [
+          "Class service: $20 price, $4 notes/tool cost, $16 contribution per customer.",
+          "If 4 hours can serve 8 customers at $8, include 4 hours in fixed or labor cost before claiming profit.",
+          "A $2,000 ad campaign may show only visits; track requested calls or paid orders too."
+        ],
+        practice: "Open Google Sheets. Create 5 rows: price, direct cost, contribution, capacity, and maximum monthly customers. Enter one scenario and one higher-demand scenario.",
+        steps: ["List direct cost per customer.", "Include the founder's constrained time.", "Estimate capacity.", "Compare revenue and cost scenarios.", "Mark assumptions and uncertainty."],
+        exercises: ["Calculate contribution for a fictional student service.", "Add labor time to cost.", "Find a demand level that exceeds capacity."],
+        checks: [
+          { q: "Which cost belongs in direct cost?", options: ["Materials used for each customer", "All imagination", "Any unknown", "A future dream"], answer: 0, explanation: "Direct cost changes with delivered units." },
+          { q: "Capacity is:", options: ["A product feature", "The maximum useful delivery the process can handle", "Any interested person", "A marketing promise"], answer: 1, explanation: "Demand cannot help if the team cannot deliver reliably." },
+          { q: "Which metric includes labor time?", options: ["Contribution after realistic delivery cost", "A follower count alone", "A page title", "An abstract slogan"], answer: 0, explanation: "Time is a real capacity and cost constraint." }
+        ],
+        finish: ["Separate direct cost, capacity, and revenue.", "Include your constrained time.", "Test optimistic and realistic scenarios.", "Next: design the smallest safe experiment."]
+      },
+      {
+        title: "Safe Venture Experiments",
+        focus: "Test demand and delivery with the smallest honest experiment before building fully.",
+        why: "A small test gives evidence without risking a large build or making unsupported promises.",
+        simpleExplanation: "Hypothesis -> action -> expected signal -> threshold -> decision.",
+        visual: "Assumption: segment will act\nTest: invite 20 users to a no-cost preview\nSignal: 8 complete the action\nThreshold: 40% or next interview",
+        examples: [
+          "Concierge test: personally deliver the service for 5 users and observe effort.",
+          "Pre-order test: collect explicit commitment only with clear scope and refund terms.",
+          "No-payment page: measure comprehension and next action, not revenue as a primary demand signal."
+        ],
+        practice: "Write an experiment card in Google Docs: hypothesis, segment, setup, sample, expected behavior, threshold, ethical guardrails, and decision. Do not collect payment or sensitive data unless explicitly appropriate.",
+        steps: ["State one assumption.", "Choose one observable behavior.", "Set sample size and time limit.", "Define success and stop thresholds.", "Run, document, and decide."],
+        exercises: ["Convert a feature idea into a test.", "Create a 40% decision threshold.", "Define what a surprising or failed result means."],
+        checks: [
+          { q: "Why set a threshold before the test?", options: ["To prevent the evidence from being interpreted afterward", "To hide failure", "To collect more data", "To remove customers"], answer: 0, explanation: "A pre-set threshold reduces hindsight bias." },
+          { q: "Which test is lowest risk?", options: ["A concierge test with consent", "Collecting sensitive payment data without need", "Promising a full product before delivery", "Buying inventory without demand evidence"], answer: 0, explanation: "It tests value and delivery with limited commitment." },
+          { q: "A landing page with 500 visits and no meaningful action is:", options: ["Demand evidence", "Traffic evidence, not enough to prove adoption", "A guaranteed market", "A completed sale"], answer: 1, explanation: "Visits do not prove the customer will take the needed action." }
+        ],
+        finish: ["Set a hypothesis and threshold before testing.", "Use the smallest honest test.", "Choose continue, change, or stop.", "Next: present and defend the evidence."]
+      },
+      {
+        title: "Pitch and Next Decision",
+        focus: "Present problem evidence, offer, economics, test, risks, and a disciplined next decision.",
+        why: "Stakeholders need to understand what is known, unknown, and worth doing next.",
+        simpleExplanation: "Problem -> Customer -> Offer -> Evidence -> Economics -> Risk -> Decision.",
+        visual: "One-page brief:\n1. Problem\n2. Customer\n3. Offer\n4. Experiment\n5. Evidence\n6. Next decision",
+        examples: [
+          "One-page student venture pitch for a campus scheduling problem.",
+          "Decision slide: \"Continue for 2 weeks at 10 customers; stop if 3 do not complete setup.\"",
+          "Risk slide: delivery capacity, privacy, and customer acquisition."
+        ],
+        practice: "Create a one-page pitch in Google Docs or Canva. Present it in 5 minutes. Ask listeners to identify the customer, evidence, and next decision. Revise one weak section.",
+        steps: ["Summarize the problem with evidence.", "Define customer and offer.", "Show experiment and result.", "State economics and risks.", "Close with a specific next decision."],
+        exercises: ["Cut a pitch to one page.", "Present only evidence that the audience can verify.", "Add a stop rule and one open assumption."],
+        checks: [
+          { q: "What belongs in a venture pitch?", options: ["Only the founder's excitement", "Evidence, offer, economics, risks, and next decision", "Every feature idea", "No limitations"], answer: 1, explanation: "Decision-makers need value and uncertainty together." },
+          { q: "Which close is strongest?", options: ["I hope this works", "Run a 2-week pilot with 10 users; continue if 6 complete setup", "Please believe us", "This might be fine"], answer: 1, explanation: "It names a bounded test and decision threshold." },
+          { q: "An unknown assumption should:", options: ["Be hidden", "Be named and tested", "Be presented as fact", "Be removed from the pitch"], answer: 1, explanation: "Transparent unknowns make the strategy more credible." }
+        ],
+        finish: ["Tell the evidence story concisely.", "Present one clear next decision.", "Name risks and unknowns.", "This completes the Entrepreneurship track."]
+      }
+    ]
+  },
+  "Graphic Design": {
+    level: "Beginner", time: "3 weeks",
+    description: "Build purposeful visual communication through composition, color, typography, layout, and brand consistency.",
+    intro: "Learn to make visual choices that improve meaning, hierarchy, accessibility, and audience response.",
+    outcome: "Create a small brand or campaign kit with consistent, export-ready assets.",
+    lessons: [
+      {
+        title: "Visual Fundamentals",
+        focus: "Use balance, contrast, proximity, repetition, alignment, and one clear focal point.",
+        why: "The eye needs a predictable path; visual hierarchy decides what is understood first.",
+        simpleExplanation: "Arrange fewer elements, emphasize one action or idea, group related parts, and leave useful empty space.",
+        visual: "Focal point -> group -> alignment -> repetition -> contrast",
+        examples: [
+          "An event poster is reduced from 12 headlines to title, date, place, and action.",
+          "A bold 48px title and 16px body create hierarchy faster than five similar sizes.",
+          "Three related labels are aligned in one column; their proximity shows they belong together."
+        ],
+        practice: "Open Figma or Canva. Create one poster at 1080x1080. Make three variants while changing only hierarchy, alignment, and whitespace. Keep the copy identical.",
+        steps: ["Write the one-line message.", "Choose one focal point.", "Set a three-level type scale.", "Align elements to a grid.", "Compare three compositions and keep the clearest."],
+        exercises: ["Remove two nonessential elements.", "Align a cluster to an invisible grid.", "Change contrast so the primary action is first."],
+        checks: [
+          { q: "Which layout is clearest?", options: ["Every element is the largest", "One focal point leads to a clear supporting message", "No alignment or grouping", "Random spacing"], answer: 1, explanation: "Hierarchy gives the eye an ordered path." },
+          { q: "Proximity communicates:", options: ["Nothing", "Which items belong together", "A random border", "Only file format"], answer: 1, explanation: "Related items placed together are perceived as a group." },
+          { q: "Whitespace should:", options: ["Create readability and hierarchy", "Be filled with decoration", "Hide important content", "Increase clutter"], answer: 0, explanation: "Useful empty space reduces visual competition." }
+        ],
+        finish: ["One focal point is enough to begin.", "Align, group, and repeat for structure.", "Contrast signals priority.", "Next: build a purposeful palette."]
+      },
+      {
+        title: "Color and Accessibility",
+        focus: "Choose palettes by purpose, emotion, contrast, and color-vision accessibility.",
+        why: "Color can guide attention, but it must never be the only way meaning is communicated.",
+        simpleExplanation: "Purpose -> palette -> contrast -> meaning -> verification.",
+        visual: "Primary: 1\nSecondary: 1\nNeutral: 2\nAccent: 1\nState: text + icon + color",
+        examples: [
+          "Warm orange and black create urgency for a limited campus event.",
+          "Blue and neutral gray communicate trust and operational calm.",
+          "A success state uses green plus a check icon and \"Saved\" text."
+        ],
+        practice: "Create a 5-color palette in Figma or Canva. Check text contrast with an accessible contrast tool. Export a small card and test it in grayscale.",
+        steps: ["Choose one primary and one neutral role.", "Add at most two accents.", "Check normal and large text contrast.", "Add text or icons to states.", "Preview in grayscale."],
+        exercises: ["Build warm and cool versions of one poster.", "Fix a low-contrast label.", "Replace a color-only status with text plus icon."],
+        checks: [
+          { q: "A red border is the only sign of an error. This:", options: ["Is fully accessible", "Fails for users who cannot distinguish the color", "Uses enough contrast", "Is a complete label"], answer: 1, explanation: "States need text or icons in addition to color." },
+          { q: "Which palette is simplest?", options: ["20 random colors", "One primary, one neutral, and one purposeful accent", "No neutral", "Every state as a different hue"], answer: 1, explanation: "A small system is easier to balance and maintain." },
+          { q: "Contrast mainly helps:", options: ["Text and interface readability", "More file names", "Animation only", "Hidden content"], answer: 0, explanation: "Contrast determines whether visual elements can be distinguished." }
+        ],
+        finish: ["Use color for role and emphasis.", "Never rely on color alone.", "Check contrast and grayscale.", "Next: typography creates voice and readability."]
+      },
+      {
+        title: "Typography",
+        focus: "Use type scale, font pairing, line height, line length, and spacing for readability.",
+        why: "Typography controls how quickly a viewer understands the message and what personality it has.",
+        simpleExplanation: "Pair for contrast, use one clear scale, and keep body text comfortable.",
+        visual: "Display: 32–48px\nHeading: 20–24px\nBody: 16–18px\nLine height: 1.4–1.6",
+        examples: [
+          "A bold geometric heading plus a humanist sans body feels modern and readable.",
+          "A 90-character line is shortened to 50–70 characters.",
+          "An all-caps label has letter spacing, while body text stays sentence case."
+        ],
+        practice: "Open Figma or Canva. Create a mobile article card. Use 2 typefaces maximum, 3 type sizes, and one strong hierarchy. Test at 320px and 100% zoom.",
+        steps: ["Choose display and body roles.", "Set 3 type sizes.", "Use line height for readability.", "Limit line length.", "Preview on a narrow frame."],
+        exercises: ["Fix an unreadably long line.", "Replace all-caps body text with a label-style treatment.", "Pair a new heading font with the existing body font."],
+        checks: [
+          { q: "Which is generally clearer for body text?", options: ["Decorative script at 12px", "Readable sans or serif at 16–18px", "Random line lengths", "No line height"], answer: 1, explanation: "Comfortable size and spacing support sustained reading." },
+          { q: "What should a heading and body pairing provide?", options: ["Two conflicting voices", "Contrast with clear roles", "The same exact weight", "No hierarchy"], answer: 1, explanation: "Contrast without conflict makes hierarchy readable." },
+          { q: "At mobile size, text should:", options: ["Require sideways scrolling", "Wrap naturally and remain readable", "Shrink below usability", "Use 10px labels"], answer: 1, explanation: "Responsive text avoids horizontal overflow and maintains legibility." }
+        ],
+        finish: ["Limit fonts and sizes.", "Protect body line length and spacing.", "Treat labels differently from paragraphs.", "Next: arrange the system in a grid."]
+      },
+      {
+        title: "Layout and Grids",
+        focus: "Create flexible layouts using columns, gutters, margins, whitespace, and responsive hierarchy.",
+        why: "Grids make alignment consistent and make a design easier to adapt across formats.",
+        simpleExplanation: "Grid = invisible structure. Frame = real content boundaries. Breakpoints = deliberate layout changes.",
+        visual: "12-column desktop grid\n4-column tablet grid\n4-column mobile grid with 16px gutters",
+        examples: [
+          "A poster uses a 3-column grid for title, image, and information.",
+          "A mobile social card stacks 2 groups that were 6 columns apart.",
+          "A 16px margin becomes a consistent outer frame."
+        ],
+        practice: "Use Figma or Canva. Design a square post and convert it to a 1080x1920 layout. Preserve the focal point and move no element by less than 8px without reason.",
+        steps: ["Add a column and gutter system.", "Place each content block.", "Define the focal point.", "Resize to a narrower frame.", "Adjust hierarchy without moving the message."],
+        exercises: ["Build a 12-column desktop frame.", "Convert it to a 4-column phone frame.", "Identify one item that should span columns."],
+        checks: [
+          { q: "A grid's primary purpose is:", options: ["Make art disappear", "Provide consistent structure and alignment", "Randomize the layout", "Remove all whitespace"], answer: 1, explanation: "Grids organize decisions across assets." },
+          { q: "When a desktop layout becomes mobile:", options: ["Keep every column", "Reflow the content with hierarchy intact", "Hide the message", "Require horizontal scrolling"], answer: 1, explanation: "Responsive layouts preserve meaning through deliberate stacking." },
+          { q: "Gutters should:", options: ["Be inconsistent", "Create predictable separation", "Remove alignment", "Be larger than the content"], answer: 1, explanation: "Consistent gutters establish rhythm." }
+        ],
+        finish: ["Use a grid before adding polish.", "Protect hierarchy during resizing.", "Keep gutters and margins consistent.", "Next: turn this system into a brand."]
+      },
+      {
+        title: "Brand Consistency",
+        focus: "Create a small visual system of logo, colors, type, imagery, and usage rules.",
+        why: "Consistency makes a brand recognizable and reduces repeated design decisions.",
+        simpleExplanation: "System = reusable roles. A style sheet prevents the same element from looking different everywhere.",
+        visual: "Logo -> palette -> type -> image style -> layout -> tone",
+        examples: [
+          "A campaign uses one logo lockup, two colors, and a consistent image crop.",
+          "A mini style sheet defines 16/24/32px spacing and h1/body roles.",
+          "A social post set stays consistent even when the words change."
+        ],
+        practice: "Create a mini brand sheet for a fictional event or community. Include one logo wordmark, 3 colors, 2 fonts, 3 image rules, 2 sample assets, and 3 do/don't examples.",
+        steps: ["Name the brand personality.", "Set visual roles.", "Create one primary asset.", "Apply the system to two formats.", "Write short usage rules."],
+        exercises: ["Create an inconsistent and consistent asset pair.", "Write 3 do/don't rules.", "Apply the brand to a poster and a phone card."],
+        checks: [
+          { q: "A brand system should include:", options: ["No written rules", "Reusable visual roles and usage rules", "Only a logo", "Random assets"], answer: 1, explanation: "Rules keep repeated output consistent." },
+          { q: "Which is the strongest consistency test?", options: ["Changing every element between assets", "Applying the system to three formats", "Using every available font", "Ignoring the style sheet"], answer: 1, explanation: "Consistency is proven across use cases." },
+          { q: "A style sheet should define:", options: ["Pixel-perfect copies only", "Repeatable roles and constraints", "No context", "One random layout"], answer: 1, explanation: "Roles let designers adapt without losing identity." }
+        ],
+        finish: ["Define visual roles, not just preferences.", "Document what to repeat and what to avoid.", "Test the system across multiple formats.", "Next: deliver a complete capstone kit."]
+      },
+      {
+        title: "Capstone Brand Kit",
+        focus: "Plan and deliver a consistent campaign kit with a rationale and export-ready files.",
+        why: "A complete kit proves that you can solve communication needs, not only create a single polished image.",
+        simpleExplanation: "Brief -> concept -> system -> applications -> review -> export.",
+        visual: "Brand brief\nMini identity\nPoster\nSocial post\nOne-page rationale",
+        examples: [
+          "Campus science fair: poster, social tile, and QR invitation.",
+          "Local charity drive: story card, flyer, and 5-line message.",
+          "Portfolio project: brand rationale with before-and-after revision."
+        ],
+        practice: "Use Figma or Canva to create a brand brief and 3 assets for one fictional real-world event. Include a 60-second rationale for layout, color, type, and accessibility.",
+        steps: ["Write audience and goal.", "Choose one concept.", "Build the visual system.", "Create 3 consistent assets.", "Check contrast, crop, and export."],
+        exercises: ["Reduce the concept to one sentence.", "Create a final mockup at phone and print/social sizes.", "Write the rationale behind one important visual choice."],
+        checks: [
+          { q: "What proves a capstone is complete?", options: ["Only one image", "A consistent set, exports, and rationale", "Every tool is used", "No review"], answer: 1, explanation: "Delivery and reasoning demonstrate applied skill." },
+          { q: "Which review is most important?", options: ["Check readability and purpose at real size", "Inspect only the source file", "Ignore contrast", "Crop all text"], answer: 0, explanation: "Real-size usability reveals important problems." },
+          { q: "The visual rationale should explain:", options: ["Every accidental choice", "How decisions support audience and goal", "No information", "Only software commands"], answer: 1, explanation: "Rationale connects execution to intent." }
+        ],
+        finish: ["Deliver a consistent campaign set.", "Include export-ready files and a brief rationale.", "Review real-size readability and accessibility.", "This completes the Graphic Design track."]
+      }
+    ]
+  },
+  "HTML & CSS": {
+    level: "Beginner", time: "4 weeks",
+    description: "Build semantic, accessible, responsive web pages with modern HTML and CSS.",
+    intro: "Learn the structure and styling of the web, then combine them into a complete responsive portfolio.",
+    outcome: "Ship a responsive portfolio page that is accessible and usable at mobile and desktop widths.",
+    lessons: [
+      {
+        title: "Semantic HTML Foundations",
+        focus: "Choose meaningful structure with landmarks, headings, links, lists, images, and labels.",
+        why: "Semantic HTML gives content structure to browsers, search engines, keyboard navigation, and assistive technology.",
+        simpleExplanation: "Use the element that describes the content meaning, not the element that happens to look similar.",
+        visual: "header -> nav -> main -> section/article -> aside -> footer",
+        examples: [
+          "<main><h1>Portfolio</h1><section><h2>Projects</h2>...</section></main>",
+          "<img src=\"portrait.webp\" alt=\"Ali demonstrating a small robotics project\">",
+          "<nav aria-label=\"Primary\"><a href=\"/work\">Work</a><a href=\"/contact\">Contact</a></nav>"
+        ],
+        practice: "Open CodePen or create index.html. Build a page with header, nav, main, 2 sections, an article, and footer. Use one h1, logical h2/h3 headings, a real list, and a labeled link.",
+        steps: ["Create a complete HTML document.", "Add landmarks in reading order.", "Use headings to form an outline.", "Add one meaningful image alt.", "Test keyboard tab order."],
+        exercises: ["Replace a div-only navigation with nav and a real list.", "Add useful alt text to 3 images.", "Run the page outline in browser accessibility tools."],
+        checks: [
+          { q: "Which element is best for a page's primary content?", options: ["div", "main", "span", "b"], answer: 1, explanation: "main identifies the primary page content." },
+          { q: "What should image alt text describe?", options: ["Only the file name", "The meaningful purpose of the image", "Every pixel", "Nothing"], answer: 1, explanation: "Useful alt text communicates purpose or important visual information." },
+          { q: "Which heading structure is strongest?", options: ["Four h1 elements", "One h1 followed by ordered h2/h3 headings", "Only divs", "Skip heading levels"], answer: 1, explanation: "A logical hierarchy helps readers and assistive tools." }
+        ],
+        finish: ["Choose elements by meaning.", "Preserve a logical heading outline.", "Give images useful alternative text.", "Next: style the structure with CSS."]
+      },
+      {
+        title: "CSS Foundations",
+        focus: "Use selectors, cascade, inheritance, variables, units, and maintainable rules.",
+        why: "CSS controls appearance, but predictable cascade and variables prevent layouts from becoming contradictory.",
+        simpleExplanation: "Selectors choose elements, declarations change them, and the cascade resolves competing rules.",
+        visual: ".card { --accent: #176b56; padding: 1rem; }\n@media (max-width: 400px) { .card { padding: .75rem; } }",
+        examples: [
+          ".button.primary { background: var(--accent); color: white; }",
+          "CSS variables reduce repeated values: --space-1: .25rem; --space-2: .5rem.",
+          "A later rule has lower specificity than #submit: class .primary can be overridden by #submit."
+        ],
+        practice: "Open CodePen or styles.css. Create a card component, use 3 CSS variables for color/spacing/radius, and style default/hover/focus states. Inspect the cascade in DevTools.",
+        steps: ["Link or create the stylesheet.", "Add variables to :root.", "Style a card with a class.", "Add hover and focus-visible states.", "Trace one override in DevTools."],
+        exercises: ["Change one variable and observe repeated elements.", "Add a focus state with 3px outline.", "Explain a cascade conflict using specificity."],
+        checks: [
+          { q: "Which is the CSS selector in '.card h2'?", options: [".card h2", "h2", "Both .card and h2", "card"], answer: 0, explanation: "The complete selector targets h2 elements inside .card." },
+          { q: "A CSS custom property is declared with:", options: ["--accent", "$accent", "@accent", "#accent"], answer: 0, explanation: "Custom properties begin with two hyphens." },
+          { q: "A focus-visible style should:", options: ["Remain clearly visible", "Match nothing else", "Disappear on keyboard use", "Only use animation"], answer: 0, explanation: "Keyboard users need a visible focus indication." }
+        ],
+        finish: ["Use variables for repeated design values.", "Understand cascade and specificity.", "Always retain a visible focus state.", "Next: control size and spacing."]
+      },
+      {
+        title: "Box Model and Spacing",
+        focus: "Understand content, padding, border, margin, box-sizing, and a consistent spacing scale.",
+        why: "Most layout drift comes from incorrect box sizing or inconsistent spacing choices.",
+        simpleExplanation: "Margin creates outside separation, border is a boundary, padding is inside separation, and content is the center.",
+        visual: "margin -> border -> padding -> content\nbox-sizing: border-box makes declared width include padding and border.",
+        examples: [
+          ".card { width: 320px; padding: 24px; box-sizing: border-box; }",
+          "A button with margin-right: 8px and 12px padding stays aligned within a group.",
+          "Negative margin can visually overlap, so use it only intentionally."
+        ],
+        practice: "Create 3 cards in CodePen. Set box-sizing globally, use 4/8/16/24px spacing, and inspect width/height in browser DevTools.",
+        steps: ["Add border-box globally.", "Create a spacing scale.", "Build a card at a fixed max-width.", "Inspect computed margin/padding/border.", "Remove accidental overlapping spacing."],
+        exercises: ["Set a 320px card with 24px padding and confirm its total width.", "Space 3 buttons consistently.", "Find and remove one collapsed or conflicting margin."],
+        checks: [
+          { q: "With border-box, declared width includes:", options: ["Content only", "Content, padding, and border", "Margin only", "Only text"], answer: 1, explanation: "Border-box makes overall sizing more predictable." },
+          { q: "Padding is:", options: ["Outside the border", "Inside the border", "A text font", "A layout breakpoint"], answer: 1, explanation: "Padding separates content from the element border." },
+          { q: "Which is a consistent spacing approach?", options: ["Random 7/13/29px values", "A reusable 4/8/16/24px scale", "No spacing", "Margin on every element"], answer: 1, explanation: "A scale creates rhythm and reduces drift." }
+        ],
+        finish: ["Use border-box.", "Separate margin, border, padding, and content.", "Apply a consistent spacing scale.", "Next: arrange content with Flexbox and Grid."]
+      },
+      {
+        title: "Flexbox and Grid",
+        focus: "Choose one-dimensional Flexbox or two-dimensional Grid for each layout job.",
+        why: "Layout tools work best when matched to the structure: rows/columns versus two-dimensional regions.",
+        simpleExplanation: "Flexbox aligns items on a main axis. Grid arranges rows and columns.",
+        visual: ".row { display:flex; align-items:center; justify-content:space-between; }\n.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }",
+        examples: [
+          "Navigation uses Flexbox for brand, links, and action.",
+          "A 3-card section uses CSS Grid for equal tracks.",
+          "A card footer uses Flexbox to place two actions."
+        ],
+        practice: "Build a 3-card section first with Flexbox and then Grid. Compare source and behavior, then rebuild the navigation with Flexbox and test at 320px.",
+        steps: ["Sketch the layout.", "Choose Flexbox or Grid.", "Set container properties.", "Add gaps and min-width:0.", "Resize and remove overflow."],
+        exercises: ["Center a card with Flexbox.", "Build 3 equal tracks with Grid.", "Add a one-column mobile breakpoint."],
+        checks: [
+          { q: "Which layout is primarily one-dimensional?", options: ["CSS Grid", "Flexbox", "A table with many dimensions", "A canvas"], answer: 1, explanation: "Flexbox controls a row or column main axis." },
+          { q: "Grid is best for:", options: ["Two-dimensional page regions", "Only a single button", "Text letter spacing", "Image alt text"], answer: 0, explanation: "Grid manages rows and columns together." },
+          { q: "Which prevents a grid child from forcing overflow?", options: ["min-width:0", "Removing all breakpoints", "Fixed 500px width", "Duplicate links"], answer: 0, explanation: "min-width:0 allows grid items to shrink instead of overflow." }
+        ],
+        finish: ["Match Flexbox to 1D, Grid to 2D.", "Use gap and min-width:0.", "Inspect at several widths.", "Next: make the layout accessible and responsive."]
+      },
+      {
+        title: "Responsive and Accessible Design",
+        focus: "Use fluid units, breakpoints, contrast, keyboard focus, forms, and mobile viewport behavior.",
+        why: "The best layout works across devices and remains usable when motion, zoom, or input methods differ.",
+        simpleExplanation: "Start readable and compact, then add breakpoints only when content needs a change.",
+        visual: "@media (max-width: 400px) { .nav { gap:.25rem; } }\n.card { width:min(100%,32rem); }\n:focus-visible { outline:3px solid #ffd76a; }",
+        examples: [
+          "A 390px page uses 38px icon buttons and 6px gaps.",
+          "A form input keeps a visible label and 48px minimum height.",
+          "A 200% zoom view reflows instead of requiring horizontal scrolling."
+        ],
+        practice: "Open DevTools responsive mode. Test a card and navbar at 320, 360, 390, and 768px. Fix overflow, contrast, and keyboard focus. Capture screenshots.",
+        steps: ["Set the viewport meta tag.", "Use fluid width and max-width.", "Choose needed breakpoints.", "Check contrast and focus.", "Test text zoom and narrow widths."],
+        exercises: ["Find and fix one horizontal overflow.", "Raise a low-contrast label.", "Verify the tab order through every control."],
+        checks: [
+          { q: "A 320px layout has one 360px fixed card. This should:", options: ["Overflow on purpose", "Use 100% and max-width", "Hide the title", "Disable zoom"], answer: 1, explanation: "Fluid width plus max-width adapts safely." },
+          { q: "A form input should have:", options: ["Only placeholder text", "A visible label and sufficient target size", "No focus style", "Random width"], answer: 1, explanation: "Labels explain purpose and support assistive technology." },
+          { q: "Responsive design should preserve:", options: ["Meaning, readability, and actions", "One exact desktop pixel grid", "Hidden controls", "No keyboard support"], answer: 0, explanation: "The layout changes while the task remains usable." }
+        ],
+        finish: ["Prefer fluid sizing and explicit breakpoints.", "Preserve labels, contrast, and focus.", "Test real narrow widths.", "Next: ship the complete portfolio."]
+      },
+      {
+        title: "Capstone Portfolio",
+        focus: "Plan, build, test, and publish a complete responsive portfolio with semantic HTML and CSS.",
+        why: "A complete project proves you can combine structure, style, responsiveness, and accessibility into a shareable result.",
+        simpleExplanation: "Content -> wireframe -> semantic page -> CSS system -> responsive test -> publish.",
+        visual: "Header\nHero\nProject grid\nAbout\nContact\nFooter",
+        examples: [
+          "A hero includes name, role, 2-sentence value, and clear action.",
+          "Three projects use one reusable card class and real links.",
+          "The final page is captured at 320px and desktop widths."
+        ],
+        practice: "Create a portfolio in CodePen or VS Code. Build the wireframe, add semantic HTML, build a CSS variable system, test at 320/768/1280px, run an accessibility check, and publish with Netlify or GitHub Pages.",
+        steps: ["Write a one-page content outline.", "Build semantic landmarks.", "Create reusable CSS components.", "Test responsive and keyboard behavior.", "Publish and verify the live URL."],
+        exercises: ["Build the full page without framework shortcuts.", "Fix one real accessibility issue.", "Ship and screenshot the live page."],
+        checks: [
+          { q: "Before coding, a portfolio should:", options: ["Have a content and layout plan", "Only choose a font", "Copy random code", "Hide every project"], answer: 0, explanation: "Planning keeps content and layout aligned." },
+          { q: "Which test is essential?", options: ["One desktop screenshot only", "Keyboard, narrow width, and contrast tests", "A long animation", "No validation"], answer: 1, explanation: "The live portfolio must work across common real conditions." },
+          { q: "The final project should:", options: ["Be inaccessible", "Have reusable components and a live URL", "Use inline everything", "Avoid semantic HTML"], answer: 1, explanation: "A maintainable, usable delivery is the capstone outcome." }
+        ],
+        finish: ["Ship semantic, reusable HTML/CSS.", "Test mobile and keyboard behavior.", "Publish a real, shareable URL.", "This completes HTML & CSS."]
+      }
+    ]
+  },
+  "JavaScript": {
+    level: "Intermediate", time: "6 weeks",
+    description: "Build interactive, maintainable web applications with state, events, DOM work, APIs, and persistence.",
+    intro: "Move from language foundations to robust browser interactions and a complete deployed dashboard.",
+    outcome: "Create a deployed interactive app with filtering, storage, and error handling.",
+    lessons: [
+      {
+        title: "Values, Types, and Operators",
+        focus: "Use variables, primitive values, strict comparisons, and predictable decisions.",
+        why: "Correct data and comparisons prevent the wrong UI state or hidden behavior.",
+        simpleExplanation: "Type describes the value, variable names store it, and operators compare or transform it.",
+        visual: "const name='Mina'; let score=72; const passed=score>=70;",
+        examples: [
+          "const title='Study plan'; const count=3; const ready=true;",
+          "score === 100 is strict equality; 100 === '100' is false.",
+          "function label(score) { return score >= 70 ? 'Passed' : 'Review'; }"
+        ],
+        practice: "Open CodePen or browser console. Create variables for name, score, and submitted. Write a strict comparison and a ternary label. Log actual and expected values.",
+        steps: ["Declare values with const/let.", "Choose a primitive type.", "Write one comparison.", "Use if/else or ternary.", "Log result and verify."],
+        exercises: ["Create 5 typed values.", "Fix a string/number mismatch.", "Write a pass/review function."],
+        checks: [
+          { q: "Which keyword is appropriate for a value that will change?", options: ["const", "let", "same", "fixed"], answer: 1, explanation: "let allows reassignment." },
+          { q: "What does 100 === '100' return?", options: ["true", "false", "100", "An error"], answer: 1, explanation: "Strict equality requires the same type and value." },
+          { q: "A ternary has:", options: ["Condition, true value, false value", "No condition", "Only strings", "Only arrays"], answer: 0, explanation: "A ternary is a compact if/else expression." }
+        ],
+        finish: ["Choose const or let intentionally.", "Know primitive types.", "Use strict comparisons.", "Next: organize behavior with functions and data."]
+      },
+      {
+        title: "Functions and Data",
+        focus: "Build reusable functions and transform arrays and objects predictably.",
+        why: "Functions isolate behavior and collections represent real application data.",
+        simpleExplanation: "A function receives inputs, returns or performs work, and should keep a clear responsibility.",
+        visual: "const double=(n)=>n*2;\nconst names=users.map(u=>u.name);\nconst active=users.filter(u=>u.active);",
+        examples: [
+          "function add(a,b) { return a+b; }",
+          "const total=items.reduce((sum,item)=>sum+item.price,0);",
+          "const updated={...user,active:true}; creates a new object without mutating user."
+        ],
+        practice: "Create a small array of 5 learning items. Write functions for filtering, mapping titles, and calculating progress. Test each function with an empty array.",
+        steps: ["Write pure functions where possible.", "Use array methods instead of manual loops.", "Keep objects clear.", "Test normal and empty input.", "Log and compare outputs."],
+        exercises: ["Write a map transformation.", "Write a filter function.", "Use spread to update one property."],
+        checks: [
+          { q: "A pure function:", options: ["Returns based only on inputs", "Always edits global state", "Never returns", "Uses random output"], answer: 0, explanation: "Purity makes behavior easier to test." },
+          { q: "Which array method transforms each item?", options: ["map", "filter", "find", "length"], answer: 0, explanation: "map creates a new transformed array." },
+          { q: "Spread {...item, completed:true} usually:", options: ["Creates a new object", "Deletes the item", "Mutates only on reload", "Creates an infinite loop"], answer: 0, explanation: "Spread copies existing properties into a new object." }
+        ],
+        finish: ["Keep functions focused.", "Use map/filter/reduce appropriately.", "Avoid hidden state mutation.", "Next: combine data and control flow."]
+      },
+      {
+        title: "Control Flow and State",
+        focus: "Make decisions with conditions and loops and maintain one understandable state model.",
+        why: "State is the source of truth for what the interface should show.",
+        simpleExplanation: "Change state deliberately, derive UI from state, and handle every edge condition.",
+        visual: "let state={tasks:[],filter:'all'};\nfunction setFilter(next){ state={...state,filter:next}; render(); }",
+        examples: [
+          "if (tasks.length === 0) show an empty state.",
+          "switch(status) maps requested, accepted, completed.",
+          "for/of loops over a small array with a clear exit."
+        ],
+        practice: "Build a to-do state object in the browser. Add add, filter, and clear actions. First implement normal cases, then empty and invalid input cases.",
+        steps: ["Create one state object.", "Define allowed transitions.", "Implement normal action.", "Handle empty input and list.", "Re-render from state."],
+        exercises: ["Implement an all/active/completed filter.", "Prevent duplicate task entries.", "Render an empty state."],
+        checks: [
+          { q: "The UI should render from:", options: ["Random DOM edits", "One state source", "Several contradictory variables", "Browser refresh only"], answer: 1, explanation: "One state source keeps views consistent." },
+          { q: "An invalid action should:", options: ["Be silently accepted", "Be prevented or clearly rejected", "Crash the page", "Change state randomly"], answer: 1, explanation: "Edge handling keeps state valid." },
+          { q: "A loop that never exits is:", options: ["Useful", "An infinite-loop risk", "A filter", "A promise"], answer: 1, explanation: "Loops need a clear condition or bounded data." }
+        ],
+        finish: ["Keep state explicit.", "Derive UI from state.", "Handle empty and invalid states.", "Next: connect state to DOM events."]
+      },
+      {
+        title: "DOM and Events",
+        focus: "Select elements, render UI, handle form and click events, and safely prevent default behavior.",
+        why: "Interactive interfaces respond to user actions and update a view without direct ad hoc mutations.",
+        simpleExplanation: "Listen for an event -> validate/update state -> render -> keep the element's existing behavior.",
+        visual: "form.addEventListener('submit',(event)=>{event.preventDefault();state=...;render();});",
+        examples: [
+          "button.addEventListener('click',()=>...);",
+          "event.target.closest('[data-delete]') safely identifies delegated clicks.",
+          "textContent is safer than innerHTML for untrusted user text."
+        ],
+        practice: "Build a to-do form and list. Prevent submit reload, validate text, add/delete items, and update an accessible status message.",
+        steps: ["Find stable elements.", "Attach listeners once.", "Prevent only relevant default behavior.", "Update state.", "Render and focus feedback."],
+        exercises: ["Delegate delete actions.", "Clear and refocus the input.", "Do not render raw user HTML."],
+        checks: [
+          { q: "On form submit, preventDefault is used to:", options: ["Stop the browser reload", "Delete the form", "Hide the input", "Skip validation"], answer: 0, explanation: "It preserves SPA behavior and allows JavaScript handling." },
+          { q: "Untrusted text should be inserted with:", options: ["textContent", "innerHTML", "document.write", "eval"], answer: 0, explanation: "textContent treats the value as text instead of markup." },
+          { q: "Event delegation is useful for:", options: ["Dynamic child elements", "Removing JavaScript", "Blocking events", "Hardcoding content"], answer: 0, explanation: "One parent listener can handle current and future children." }
+        ],
+        finish: ["Attach listeners intentionally.", "Update state before rendering.", "Prevent unsafe text insertion.", "Next: add APIs and persistence."]
+      },
+      {
+        title: "Async APIs and Storage",
+        focus: "Fetch JSON, handle promises, loading/error states, and persist small data safely.",
+        why: "Network work is slow and can fail; persistence must be explicit and data must remain valid.",
+        simpleExplanation: "Await a response, parse JSON, update state, and catch failures. JSON.stringify/parse is needed for complex localStorage values.",
+        visual: "async function load(){ try{state.loading=true; render(); const r=await fetch(url);...} catch(e){state.error=...;} }",
+        examples: [
+          "const response=await fetch('/api/users'); if(!response.ok) throw new Error('Request failed');",
+          "localStorage.setItem('tasks',JSON.stringify(tasks));",
+          "JSON.parse(localStorage.getItem('tasks') || '[]')"
+        ],
+        practice: "Open CodePen or VS Code. Fetch a public JSONPlaceholder list, show loading, render one list, catch an invalid URL, and save a preference to localStorage.",
+        steps: ["Start loading state.", "Fetch and check response.", "Parse JSON safely.", "Render and catch errors.", "Persist a valid preference."],
+        exercises: ["Render a loading indicator.", "Handle HTTP and network errors.", "Reload a saved setting."],
+        checks: [
+          { q: "fetch() returns:", options: ["Immediately resolved data", "A promise", "An object with no response", "A stored list"], answer: 1, explanation: "The promise resolves after the network operation." },
+          { q: "Before parsing JSON, you should:", options: ["Check response.ok", "Ignore errors", "Set a timer", "Delete the response"], answer: 0, explanation: "HTTP status 404/500 should be handled as failures." },
+          { q: "LocalStorage objects require:", options: ["JSON.stringify/parse", "No handling", "A server password", "Direct object storage"], answer: 0, explanation: "LocalStorage stores strings." }
+        ],
+        finish: ["Represent loading and error states.", "Check HTTP and catch exceptions.", "Use JSON for complex persistence.", "Next: complete a deployed application."]
+      },
+      {
+        title: "Capstone Interactive Application",
+        focus: "Plan state, features, accessibility, APIs/storage, tests, and deployment into one application.",
+        why: "The final project proves that you can integrate logic and UI into a usable, maintainable deliverable.",
+        simpleExplanation: "Plan -> state -> render -> events -> async/data -> test -> deploy.",
+        visual: "Data/state -> renderUI -> events -> updateState -> renderUI\nLoading/error/empty states are also state.",
+        examples: [
+          "A skill catalog with search, category, saved items, and persisted filter.",
+          "A quiz with score state, answer feedback, and reset.",
+          "A dashboard with one API, loading/error handling, and mobile layout."
+        ],
+        practice: "Build and deploy a searchable app. Define 3 core features, create a state model, implement add/remove/filter, persist preferences, test empty/error states, and publish on Netlify or GitHub Pages.",
+        steps: ["Write feature and data plan.", "Build state and render.", "Add event handlers.", "Add API or storage.", "Test, document, and deploy."],
+        exercises: ["Add one filter with URL or localStorage.", "Handle an empty and failed state.", "Deploy and verify with two viewport sizes."],
+        checks: [
+          { q: "Before coding, the best first step is:", options: ["Plan data and core features", "Write every CSS rule", "Deploy", "Skip testing"], answer: 0, explanation: "A small feature/data plan prevents scope churn." },
+          { q: "A polished app must include:", options: ["Only a happy path", "Happy, empty, loading, and error states", "No persistence", "One huge function"], answer: 1, explanation: "Real UI behavior includes failure and absence." },
+          { q: "A deploy should be followed by:", options: ["No verification", "A real browser test", "Only source review", "A deleted local copy"], answer: 1, explanation: "Hosting can reveal path and asset issues." }
+        ],
+        finish: ["Integrate state, events, and data safely.", "Test edge and error states.", "Deploy and verify in the browser.", "This completes JavaScript."]
+      }
+    ]
+  },
+  "Kotlin": {
+    level: "Beginner", time: "5 weeks",
+    description: "Learn Kotlin syntax, types, functions, collections, null safety, and object-oriented foundations.",
+    intro: "Use Kotlin Playground or Android Studio to build clear, typed programs and understand safe modern application logic.",
+    outcome: "Build and explain a Kotlin console or Android-ready application.",
+    lessons: [
+      {
+        title: "Kotlin Environment and Syntax",
+        focus: "Set up Kotlin and use variables, types, expressions, input, and output.",
+        why: "Clear syntax and types make programs predictable and easier to reason about.",
+        simpleExplanation: "val stores a read-only reference, var stores a mutable reference, and inferred types describe expressions.",
+        visual: "val name = \"Mina\"\nvar remaining = 4\nprintln(\"$name has $remaining tasks\")",
+        examples: [
+          "val course: String = \"Kotlin\"",
+          "val progress = 3 * 20",
+          "println(\"You completed $progress percent\")"
+        ],
+        practice: "Open Kotlin Playground or Android Studio. Create variables for name, course, tasks, and score. Print a formatted summary and change var values once.",
+        steps: ["Open a Kotlin runner.", "Declare val and var values.", "Use interpolation.", "Run and inspect output.", "Change one variable and compare."],
+        exercises: ["Create a typed score variable.", "Print a sentence with two variables.", "Change a var once and rerun."],
+        checks: [
+          { q: "Which keyword defines a read-only reference?", options: ["var", "val", "mut", "fixed"], answer: 1, explanation: "val references should not be reassigned." },
+          { q: "Which syntax interpolates a variable?", options: ["$name", "%name", "{name}", "@name"], answer: 0, explanation: "A dollar sign prefixes Kotlin string interpolation." },
+          { q: "Which statement is typed explicitly?", options: ["val name = \"Mina\"", "val name: String = \"Mina\"", "var 2x", "println name"], answer: 1, explanation: "The : String syntax declares the type explicitly." }
+        ],
+        finish: ["Use val by default.", "Declare var only when reassignment is needed.", "Use interpolation for clear output.", "Next: functions and control flow."]
+      },
+      {
+        title: "Functions and Control Flow",
+        focus: "Write functions, conditions, ranges, and loops with readable decisions.",
+        why: "Functions isolate reusable behavior and control flow expresses decisions.",
+        simpleExplanation: "Define inputs and output, then use if/when for decisions and for/while for bounded repetition.",
+        visual: "fun status(score:Int):String = when { score >= 70 -> \"Passed\" else -> \"Review\" }",
+        examples: [
+          "fun double(value: Int): Int = value * 2",
+          "if (score >= 70) println(\"Passed\") else println(\"Review\")",
+          "for (task in tasks) println(task)"
+        ],
+        practice: "Write a Kotlin script with a grade function, a loop over 3 tasks, and an invalid-input check. Run in Kotlin Playground with 2 inputs.",
+        steps: ["Declare function parameters and return type.", "Write an if or when decision.", "Loop over a collection.", "Test normal and invalid values.", "Explain actual output."],
+        exercises: ["Write a greeting function.", "Write a grade decision.", "Loop and number a task list."],
+        checks: [
+          { q: "Which loop iterates over a list?", options: ["for (item in items)", "repeat every", "if item", "val item"], answer: 0, explanation: "The for-in form visits each collection item." },
+          { q: "when is useful for:", options: ["Multiple clear conditions", "Only text output", "CSS layout", "Deleting a file"], answer: 0, explanation: "when expresses a readable decision between branches." },
+          { q: "A function should:", options: ["Have one clear responsibility", "Depend on hidden random state", "Always print", "Never return"], answer: 0, explanation: "Focused functions are easier to test and reuse." }
+        ],
+        finish: ["Use typed, focused functions.", "Use if/when for decisions.", "Use loops for bounded repetition.", "Next: organize collections."]
+      },
+      {
+        title: "Collections and Data",
+        focus: "Use lists, maps, filtering, mapping, aggregation, and safe empty collections.",
+        why: "Real applications need to store and transform multiple values.",
+        simpleExplanation: "Lists preserve an ordered sequence. Maps associate keys with values.",
+        visual: "val tasks=listOf(\"Read\",\"Practice\",\"Review\")\nval remaining=tasks.filter { it != \"Review\" }",
+        examples: [
+          "val scores = mapOf(\"Mina\" to 82, \"Ali\" to 74)",
+          "tasks.map { it.uppercase() }",
+          "tasks.firstOrNull() safely handles an empty list"
+        ],
+        practice: "Create a list of 5 tasks and a map of task scores. Filter completed tasks, map names, and sum scores. Run empty and populated cases.",
+        steps: ["Create list and map values.", "Filter with a predicate.", "Transform with map.", "Aggregate a result.", "Handle empty collections."],
+        exercises: ["Filter tasks by completion.", "Map task titles to uppercase.", "Sum or find a maximum score."],
+        checks: [
+          { q: "A list is:", options: ["An ordered collection", "A key-only map", "A single primitive", "A CSS rule"], answer: 0, explanation: "List items have positions and can be iterated." },
+          { q: "map is used to:", options: ["Transform each item", "Remove every item", "Create one map key", "Call network code"], answer: 0, explanation: "map returns a collection of transformed values." },
+          { q: "firstOrNull is safer for an empty list because:", options: ["It returns null instead of throwing", "It sorts it", "It always adds an item", "It clears memory"], answer: 0, explanation: "It makes the missing result explicit." }
+        ],
+        finish: ["Use lists for sequences.", "Use maps for key/value data.", "Use filter/map safely.", "Next: handle null values explicitly."]
+      },
+      {
+        title: "Null Safety",
+        focus: "Distinguish nullable and non-null types and handle missing values safely.",
+        why: "Unexpected null values are a major source of runtime crashes.",
+        simpleExplanation: "String means it must not be null; String? means it may be null.",
+        visual: "val name:String?=readLine()\nval safeName=name?.trim()?.ifBlank { \"Learner\" } ?: \"Learner\"",
+        examples: [
+          "name?.length returns null if name is null.",
+          "name ?: \"Learner\" provides a default.",
+          "checkNotNull(name) explicitly requires a value."
+        ],
+        practice: "Write a Kotlin script that accepts optional input. Test null and blank values, then use safe-call and Elvis operator to produce a fallback.",
+        steps: ["Declare a nullable String.", "Use a safe call.", "Use Elvis for a default.", "Test null and blank input.", "Explain when !! should not be used."],
+        exercises: ["Safely get the length of an optional name.", "Provide a fallback for missing task names.", "Avoid !! in normal input paths."],
+        checks: [
+          { q: "String? means:", options: ["String or null", "Always not null", "An integer", "A list"], answer: 0, explanation: "The question mark makes null allowed." },
+          { q: "The Elvis operator uses:", options: ["A default value", "A CSS style", "A loop", "A list"], answer: 0, explanation: "x ?: default uses default when x is null." },
+          { q: "Which is generally safest?", options: ["name!!", "name?.trim() ?: \"Learner\"", "No null check", "A forced cast"], answer: 1, explanation: "Safe calls and defaults avoid forced crashes." }
+        ],
+        finish: ["Model missing values explicitly.", "Prefer safe calls and defaults.", "Avoid !! unless a value is proven.", "Next: organize code with classes."]
+      },
+      {
+        title: "Classes and Objects",
+        focus: "Model concepts with classes, data classes, properties, constructors, and encapsulation.",
+        why: "Objects group related state and behavior, making larger programs clearer.",
+        simpleExplanation: "A class describes a type; an instance holds state and can execute behavior.",
+        visual: "data class Task(val title:String, val completed:Boolean=false)\nclass StudyPlan(val tasks:MutableList<Task>)",
+        examples: [
+          "data class Course(val title:String, val level:String)",
+          "class Counter { var value=0; fun increment(){ value++ } }",
+          "copy(completed=true) creates a changed Task without mutating the original."
+        ],
+        practice: "Create Task and StudyPlan data classes. Add addTask, completeTask, and remainingTaskCount methods. Test an empty plan and a populated plan.",
+        steps: ["Define immutable data first.", "Create a container class.", "Expose clear methods.", "Test state changes.", "Use copy for state updates."],
+        exercises: ["Create a Course data class.", "Add a completion method.", "Count remaining tasks."],
+        checks: [
+          { q: "A data class is useful for:", options: ["Holding structured values", "Hiding all state", "CSS rendering", "Network only"], answer: 0, explanation: "Data classes provide concise value models." },
+          { q: "copy(completed=true) usually:", options: ["Creates a changed copy", "Deletes the class", "Makes null unsafe", "Avoids testing"], answer: 0, explanation: "copy preserves unchanged properties." },
+          { q: "Encapsulation means:", options: ["Expose every variable", "Keep state behind clear methods", "Never return values", "Avoid classes"], answer: 1, explanation: "Controlled behavior protects valid state." }
+        ],
+        finish: ["Model data with data classes.", "Group behavior in focused objects.", "Protect state transitions.", "Next: complete a Kotlin tool."]
+      },
+      {
+        title: "Capstone Kotlin Tool",
+        focus: "Combine functions, collections, null safety, classes, tests, and edge cases into a complete tool.",
+        why: "A complete console or Android-ready tool proves syntax, state, and type safety work together.",
+        simpleExplanation: "Plan state -> implement model -> add operations -> test normal/edge cases -> document.",
+        visual: "Task data -> mutable list -> add/complete/filter -> formatted output",
+        examples: [
+          "A study planner adds tasks and prints remaining work.",
+          "A CLI note tool handles missing input with defaults.",
+          "An Android-ready model uses immutable task data."
+        ],
+        practice: "Build a Kotlin task or study planner. Add task, complete task, list remaining, handle empty input, and run two sample plans. Save source and sample output.",
+        steps: ["Define Task and Plan types.", "Implement add and complete operations.", "Filter remaining tasks.", "Test empty/null/duplicate cases.", "Document run instructions."],
+        exercises: ["Run with an empty plan.", "Run with 5 tasks.", "Fix one null or duplicate edge case."],
+        checks: [
+          { q: "Before coding, a capstone should have:", options: ["A state and feature plan", "No input cases", "Every possible feature", "One print statement"], answer: 0, explanation: "A small plan keeps scope and state clear." },
+          { q: "Which is a good edge case?", options: ["Empty task list", "Only successful output", "Never testing", "Duplicate random values"], answer: 0, explanation: "Empty state is common and should behave safely." },
+          { q: "The final tool should include:", options: ["Source and repeatable sample runs", "Only screenshots", "Forced nulls", "No documentation"], answer: 0, explanation: "Evidence makes the project runnable and understandable." }
+        ],
+        finish: ["Combine types, functions, collections, and null safety.", "Test normal and edge cases.", "Save runnable source and evidence.", "This completes Kotlin."]
+      }
+    ]
+  },
+  "Social Media Video Clipping": {
+    level: "Beginner", time: "4 weeks",
+    description: "Turn long-form videos into engaging, branded short clips for TikTok, Reels, Shorts, and LinkedIn.",
+    intro: "Learn to identify moments, edit for retention, add captions and brand, adapt formats, and publish responsibly.",
+    outcome: "Create and review a three-platform clip package from licensed or owned source footage.",
+    lessons: [
+      {
+        title: "Security Foundations",
+        focus: "Understand assets, threats, vulnerabilities, controls, and the confidentiality-integrity-availability model.",
+        why: "Security decisions need a clear asset and threat model rather than a collection of unrelated tools.",
+        simpleExplanation: "Protect the right asset from the most credible harm with a control that is practical and measurable.",
+        visual: "Asset -> Threat -> Vulnerability -> Likelihood -> Impact -> Control",
+        examples: ["A student portal stores grades and passwords. Loss of availability blocks access; loss of integrity changes marks.", "MFA reduces account takeover risk by requiring a second proof.", "A backup protects availability but does not stop the original account compromise."],
+        practice: "Create an asset table in Google Sheets for a fictional student portal. List 3 assets, 3 threats, and 3 controls. Use only fictional or synthetic data.",
+        steps: ["Name the system boundary.", "Identify sensitive assets.", "List likely threats.", "Map each threat to a control.", "Rank top risks."],
+        exercises: ["Create a CIA triad example.", "Rank 5 risks with likelihood and impact.", "Select one control for the top risk."],
+        checks: [
+          { q: "A backup mainly strengthens:", options: ["Integrity only", "Availability", "Physical branding", "A username"], answer: 1, explanation: "Backups help restore service and data after loss." },
+          { q: "A strong threat model starts with:", options: ["A firewall rule", "The assets and trust boundaries", "A random password", "A screenshot"], answer: 1, explanation: "Protection targets must be identified before controls." },
+          { q: "MFA primarily reduces:", options: ["Account takeover risk", "Monitor size", "Network speed", "CSS bugs"], answer: 0, explanation: "MFA adds another proof of identity." }
+        ],
+        finish: ["Map assets, threats, vulnerabilities, and controls.", "Use CIA to frame impact.", "Prioritize risk before tooling.", "Next: model threats and trust boundaries."]
+      },
+      {
+        title: "Threat Modeling",
+        focus: "Map trust boundaries, attack paths, and mitigations with a repeatable framework.",
+        why: "A simple architecture map reveals where data crosses trust boundaries and where controls must exist.",
+        simpleExplanation: "Draw the system, mark trust boundaries, list attacker actions, and write a control for each meaningful path.",
+        visual: "Browser -> API -> Database\nTrust boundaries: browser/device, network, server, admin tools",
+        examples: ["A login form crosses from public internet to application server.", "A malicious CSV is untrusted data until validated.", "An admin API is separated from normal user routes."],
+        practice: "Draw a 5-component fictional app in Figma or Draw.io. Mark trust boundaries, add 5 threat examples, and assign one mitigation to each.",
+        steps: ["Draw components and data flows.", "Mark trust boundaries.", "Apply STRIDE or a simple threat list.", "Rank threats.", "Write mitigations."],
+        exercises: ["Model a password reset flow.", "Identify a spoofing or tampering risk.", "Add a logging control."],
+        checks: [
+          { q: "Which data is initially untrusted?", options: ["Browser form input", "A signed server secret", "A system administrator's key", "A hardware backup"], answer: 0, explanation: "Client input can be forged or malformed." },
+          { q: "A trust boundary is:", options: ["A place where privilege or control changes", "A text color", "A database row", "A password"], answer: 0, explanation: "Boundaries mark transitions between different trust levels." },
+          { q: "Mitigation should:", options: ["Block or reduce a specific threat", "Delete all logs", "Disable security", "Exist only as an idea"], answer: 0, explanation: "Mitigations connect a specific risk to a measurable control." }
+        ],
+        finish: ["Diagram components and trust.", "List attacker actions.", "Pair risks with mitigations.", "Next: identity and access controls."]
+      },
+      {
+        title: "Identity and Access",
+        focus: "Apply authentication, MFA, authorization, least privilege, session safety, and account recovery.",
+        why: "Identity is the front door: strong authentication and limited authorization reduce account and data damage.",
+        simpleExplanation: "Authenticate the identity, authorize the action, restrict the scope, and record the event.",
+        visual: "Login -> MFA -> session token -> role check -> allowed action",
+        examples: ["A teacher can update grades but a student cannot.", "An owner can invite users; a member cannot.", "A recovery link expires after one use."],
+        practice: "Design a role matrix for owner, member, and guest. Add MFA and session rules. Test 6 permitted and denied actions.",
+        steps: ["Define roles.", "Define resources and actions.", "Require MFA for sensitive actions.", "Set session and recovery limits.", "Test denied access."],
+        exercises: ["Create an access-control matrix.", "Test one vertical and one horizontal authorization bypass.", "Write a recovery policy."],
+        checks: [
+          { q: "Least privilege means:", options: ["Give only required permissions", "Give administrators to everyone", "Remove all logins", "Share passwords"], answer: 0, explanation: "Permissions should match role and task." },
+          { q: "Horizontal authorization testing checks:", options: ["Whether one user can access another user's data", "Only page colors", "Only DNS", "Database speed"], answer: 0, explanation: "Object-level access must remain user-scoped." },
+          { q: "A password reset link should:", options: ["Expire and become single-use", "Work forever", "Reveal the old password", "Be shared publicly"], answer: 0, explanation: "Short-lived, one-time recovery links reduce replay risk." }
+        ],
+        finish: ["Separate authentication and authorization.", "Apply least privilege.", "Secure sessions and recovery.", "Next: network and application defenses."]
+      },
+      {
+        title: "Network and Application Security",
+        focus: "Understand secure transport, network segmentation, input validation, output encoding, and common web attacks.",
+        why: "Defensive layers protect systems when one layer or dependency fails.",
+        simpleExplanation: "Encrypt in transit, validate and encode data, restrict access, patch dependencies, and log misuse.",
+        visual: "HTTPS -> WAF/reverse proxy -> application -> database\nEvery input is untrusted; every secret is restricted.",
+        examples: ["SQL parameters prevent one input from changing a query.", "Output encoding prevents stored text from becoming active HTML.", "HTTPS protects transport, not application authorization."],
+        practice: "In a local OWASP practice lab, identify one input-validation or authorization issue. Do not target a public site. Record the safe evidence and proposed fix.",
+        steps: ["Inspect only the approved lab.", "Confirm the input and output path.", "Write a minimal reproduction.", "Map the root cause.", "Document a fix and retest."],
+        exercises: ["Explain SQL injection risk.", "Fix one XSS-safe output example.", "Enable a restrictive security header."],
+        checks: [
+          { q: "Which is safer for a database query?", options: ["A parameterized query", "Concatenating untrusted SQL", "A URL comment", "Disabling the database"], answer: 0, explanation: "Parameters keep data separate from query structure." },
+          { q: "HTTPS alone does not prevent:", options: ["Broken authorization", "All network risks", "Every injection", "Transport encryption"], answer: 0, explanation: "Application access controls still matter." },
+          { q: "Output encoding prevents:", options: ["Active HTML or script interpretation", "All network traffic", "Every password", "Database backups"], answer: 0, explanation: "Encoding keeps untrusted text as text." }
+        ],
+        finish: ["Use parameterized queries and encoding.", "Segment and restrict network access.", "Patch dependencies.", "Next: test safely."]
+      },
+      {
+        title: "Safe Security Testing",
+        focus: "Plan authorized testing, collect evidence, avoid harm, and report findings without exploiting beyond scope.",
+        why: "Testing must be explicit, minimal, and repeatable or it creates legal and operational risk.",
+        simpleExplanation: "Authorization -> scope -> method -> minimal evidence -> cleanup -> report.",
+        visual: "Rules of engagement\nTarget, technique, time window, stop condition, owner, and cleanup",
+        examples: ["Use TryHackMe or OWASP Juice Shop instead of a public target.", "Record a screenshot and exact request path, not sensitive data.", "Stop immediately after proving the control fails."],
+        practice: "Write a rules-of-engagement document for a local lab. Perform one approved passive or low-risk test and submit a finding with evidence, impact, fix, and retest.",
+        steps: ["Obtain written authorization.", "Define target and stop conditions.", "Run the minimal test.", "Capture redacted evidence.", "Clean up and retest."],
+        exercises: ["Create a test plan.", "Redact a finding screenshot.", "Write a safe reproduction."],
+        checks: [
+          { q: "Security testing is appropriate only after:", options: ["Authorization and scope are clear", "Guessing a public target", "Opening every exploit", "Deleting logs"], answer: 0, explanation: "Authorization defines legal and safe boundaries." },
+          { q: "A finding report should include:", options: ["Risk, evidence, fix, and retest", "Only a password", "A public exploit chain", "Sensitive personal data"], answer: 0, explanation: "Actionable reporting supports remediation." },
+          { q: "A stop condition is:", options: ["A rule that ends testing before harm", "A website button", "A password", "A graph"], answer: 0, explanation: "Stop conditions protect systems and people." }
+        ],
+        finish: ["Test only authorized systems.", "Minimize evidence and impact.", "Report fixes and retest.", "Next: incident response."]
+      },
+      {
+        title: "Incident Response and Resilience",
+        focus: "Prepare, detect, contain, eradicate, recover, and learn from a security incident.",
+        why: "A calm repeatable response limits damage and preserves evidence.",
+        simpleExplanation: "Detect -> classify -> contain -> investigate -> recover -> communicate -> improve.",
+        visual: "Timeline: 09:00 alert, 09:10 scope, 09:20 contain, 10:00 preserve evidence, 12:00 recovery",
+        examples: ["A suspicious login is contained by revoking sessions.", "Logs preserve timestamps and user actions.", "Recovery verifies clean credentials and backups."],
+        practice: "Create a fictional account-takeover tabletop exercise. Assign roles, make a 30-minute timeline, contain the account, preserve evidence, notify stakeholders, and run recovery.",
+        steps: ["Define incident severity.", "Assign roles.", "Contain affected access.", "Preserve logs and evidence.", "Recover and perform a post-incident review."],
+        exercises: ["Write a containment step.", "Create a 10-event timeline.", "Draft a stakeholder update."],
+        checks: [
+          { q: "Containment should happen:", options: ["Before cleanup, when safe", "After deleting evidence", "Only after public disclosure", "Never"], answer: 0, explanation: "Containment limits damage while preserving information." },
+          { q: "Evidence should include:", options: ["Timestamps, scope, and actions", "Only guesses", "Public usernames", "No logs"], answer: 0, explanation: "Good evidence supports investigation and learning." },
+          { q: "A post-incident review should:", options: ["Update controls and process", "Assign blame only", "Delete the report", "Ignore recurrence"], answer: 0, explanation: "Review converts incidents into resilience improvements." }
+        ],
+        finish: ["Use a repeatable incident process.", "Preserve evidence and contain safely.", "Recover and improve controls.", "Complete the capstone assessment."]
+      },
+      {
+        title: "Cybersecurity Assessment Capstone",
+        focus: "Combine asset mapping, threat modeling, control testing, findings, remediation, and a responsible report.",
+        why: "A documented assessment demonstrates technical judgment and the ability to communicate risk safely.",
+        simpleExplanation: "Scope -> asset map -> threats -> controls -> findings -> fixes -> validation.",
+        visual: "Scope\nThreat model\nTest evidence\nRisk rank\nRemediation\nOwner and retest",
+        examples: ["Assess a fictional student portal.", "Classify 5 findings by severity.", "Deliver a non-exploitative remediation checklist."],
+        practice: "Create a security assessment for a fictional app. Include scope, assets, trust boundaries, 5 threats, 3 control checks, 2 findings, remediation owners, and retest criteria.",
+        steps: ["Write scope and authorization.", "Map assets and trust boundaries.", "Test only defined controls.", "Rank findings.", "Write fixes and validation tests."],
+        exercises: ["Create a threat model.", "Draft a finding report.", "Plan one remediation and retest."],
+        checks: [
+          { q: "A good capstone report starts with:", options: ["Scope and authorization", "An exploit screenshot", "Public usernames", "A random list"], answer: 0, explanation: "Scope proves the assessment was responsible." },
+          { q: "A finding should include:", options: ["Risk, evidence, fix, and retest", "Only a severity label", "No system context", "Sensitive data"], answer: 0, explanation: "Actionable evidence helps owners remediate." },
+          { q: "The final recommendation should:", options: ["Name an owner and validation method", "Stay vague", "Disable all controls", "Hide unknowns"], answer: 0, explanation: "A fix needs ownership and verification." }
+        ],
+        finish: ["Deliver scope, risk, evidence, and fixes.", "Retest the strongest weak control.", "Document residual risk.", "This completes Cybersecurity."]
+      }
+    ]
+  },
+  "Mobile App Development": {
+    level: "Intermediate", time: "6 weeks",
+    description: "Prototype and build accessible mobile experiences with clear flows, state, responsive UI, and real-device testing.",
+    intro: "Connect user needs to screen architecture, interaction, testing, and a runnable app concept.",
+    outcome: "Present a clickable, tested mobile app prototype and a documented implementation plan.",
+    lessons: [
+      {
+        title: "Mobile Product and User Flows",
+        focus: "Define a task, user state, success path, recovery path, and edge cases.",
+        why: "A mobile product is useful only when the core task works under real phone constraints.",
+        simpleExplanation: "Start with one user goal, map the shortest reliable flow, and include empty, loading, error, and offline states.",
+        visual: "Opening -> task input -> processing -> success\n                            -> recovery",
+        examples: ["A learner finds a course in 3 taps.", "A lost network connection preserves a draft.", "An empty search state suggests a useful action."],
+        practice: "Open Figma or Penpot. Choose one student task and draw the happy path plus 3 recovery states. Accept if each step has one clear action.",
+        steps: ["Write the core task.", "Define entry and success.", "Map 3 edge cases.", "Remove unnecessary steps.", "Mark touch targets."],
+        exercises: ["Create a first-use flow.", "Add an offline state.", "Reduce a 7-screen flow to 4."],
+        checks: [
+          { q: "A mobile flow should optimize:", options: ["One clear task", "Every possible feature", "Desktop width", "Hidden actions"], answer: 0, explanation: "Task focus improves mobile success." },
+          { q: "Recovery states should:", options: ["Give a clear next action", "Disappear", "Ask for another app", "Repeat the error"], answer: 0, explanation: "Users need a route after failure." },
+          { q: "Edge-case planning happens:", options: ["Before implementation", "After a release only", "Never", "Randomly"], answer: 0, explanation: "Early edge planning prevents major redesign." }
+        ],
+        finish: ["Define one core task.", "Map happy and recovery paths.", "Keep steps minimal.", "Next: structure the screens."]
+      },
+      {
+        title: "Screen Architecture",
+        focus: "Design navigation, hierarchy, touch targets, platform conventions, and responsive phone layouts.",
+        why: "A consistent structure helps users predict where actions and content live.",
+        simpleExplanation: "Use clear page roles, one primary action, compact text, and familiar navigation.",
+        visual: "Top context\nPrimary content\nSingle primary action\nSecondary navigation",
+        examples: ["A 44px button remains easy to tap.", "A bottom tab bar exposes 3–5 destinations.", "A card stack uses consistent spacing."],
+        practice: "Create 4 phone frames in Figma/Penpot. Include home, list, detail, and success. Keep one primary action visible on each screen.",
+        steps: ["Choose navigation pattern.", "Set a 4/8/16 spacing scale.", "Use 44–48px targets.", "Create one visual hierarchy.", "Test at 320px."],
+        exercises: ["Add a bottom navigation.", "Fix a text-heavy card.", "Resize one screen to a narrow phone."],
+        checks: [
+          { q: "A primary action should:", options: ["Be visually distinct and one per screen", "Use the smallest button", "Always appear twice", "Depend on color only"], answer: 0, explanation: "One clear action reduces choice conflict." },
+          { q: "A typical touch target should:", options: ["Be at least 44px", "Be 8px", "Be unreachable", "Depend on a hover"], answer: 0, explanation: "Accessible targets support fingers and motion." },
+          { q: "Screen hierarchy should:", options: ["Follow context, content, action", "Randomize order", "Hide important text", "Use tiny labels"], answer: 0, explanation: "The same mental sequence improves predictability." }
+        ],
+        finish: ["Use familiar navigation.", "Protect touch target size.", "Keep one primary action.", "Next: model data and state."]
+      },
+      {
+        title: "Data and State",
+        focus: "Represent screen state, persistence, loading, errors, optimistic updates, and synchronization.",
+        why: "State determines what the phone displays and what it should do after a network or storage failure.",
+        simpleExplanation: "Model data plus status: idle, loading, success, empty, offline, and error.",
+        visual: "state={data, status, error, draft}\nstatus=loading|success|empty|offline|error",
+        examples: ["A draft is saved locally.", "A loading skeleton does not shift the whole layout.", "An offline update queues for retry."],
+        practice: "Design a state diagram and sample JSON for a saved task app. Include loading, empty, success, and offline transitions.",
+        steps: ["List screen states.", "Define state fields.", "Define transition triggers.", "Plan persistence.", "Design recovery."],
+        exercises: ["Draw a loading-to-error transition.", "Add an offline draft state.", "Define retry behavior."],
+        checks: [
+          { q: "A loading UI should:", options: ["Represent progress and avoid layout jumps", "Block every control", "Remove content", "Use only a blank page"], answer: 0, explanation: "Good loading preserves context." },
+          { q: "A state model should include:", options: ["Status and data together", "Only visual color", "One permanent state", "Random values"], answer: 0, explanation: "Status tells the UI what to render." },
+          { q: "An offline draft should:", options: ["Be preserved and retryable", "Disappear", "Pretend it sent", "Erase local progress"], answer: 0, explanation: "Preserving drafts prevents lost work." }
+        ],
+        finish: ["Model data and status.", "Preserve drafts.", "Plan recovery transitions.", "Next: interaction and accessibility."]
+      },
+      {
+        title: "Interaction and Accessibility",
+        focus: "Build clear feedback, labels, keyboard/switch support, contrast, focus, gestures, and reduced motion.",
+        why: "Mobile users have varied vision, movement, input, and network contexts.",
+        simpleExplanation: "Every action needs a label, visible state, reachable target, and a way to undo or recover.",
+        visual: "Gesture + label\nTouch + feedback\nKeyboard + focus\nMotion + reduced alternative",
+        examples: ["Swipe-to-delete includes an explicit Delete action.", "A toast has text and is not the only status signal.", "Reduced motion removes sliding animations."],
+        practice: "Audit 3 prototype screens. Add labels, 44px targets, visible focus, text feedback, and a non-gesture alternative.",
+        steps: ["Test labels.", "Check contrast.", "Add visible feedback.", "Provide non-gesture alternatives.", "Test reduced motion."],
+        exercises: ["Replace a color-only status.", "Add keyboard focus order.", "Remove a required swipe."],
+        checks: [
+          { q: "Swipe delete should also offer:", options: ["An explicit accessible action", "Only gesture input", "No confirmation", "A hidden menu"], answer: 0, explanation: "Equivalent action access supports varied input." },
+          { q: "A toast should not:", options: ["Be the only error signal", "Use text", "Disappear too fast", "Acknowledge success"], answer: 0, explanation: "Important errors need persistent or accessible feedback." },
+          { q: "Reduced motion should:", options: ["Reduce animation while preserving meaning", "Break the interface", "Remove content", "Increase motion"], answer: 0, explanation: "Motion preferences should not remove functionality." }
+        ],
+        finish: ["Add labels and feedback.", "Keep non-gesture alternatives.", "Respect contrast and motion.", "Next: prototype and test."]
+      },
+      {
+        title: "Prototype and Test",
+        focus: "Build a clickable prototype, test real tasks, observe behavior, and prioritize fixes.",
+        why: "People reveal confusing labels and unnecessary steps that a designer may miss.",
+        simpleExplanation: "Create a task script, observe without coaching, record evidence, and revise the highest-impact issue.",
+        visual: "Task -> first try -> observation -> issue -> fix -> retest",
+        examples: ["A participant cannot find Saved, despite a clear icon.", "A back action loses a draft.", "One 3-step flow works for 4 of 5 users."],
+        practice: "Create a 3-screen prototype. Ask 3 people to complete one task without instructions beyond the goal. Record success, time, and confusion.",
+        steps: ["Write a task prompt.", "Prototype one flow.", "Observe 3 users.", "List severity and evidence.", "Fix and retest."],
+        exercises: ["Test a 20-second task.", "Record a friction point.", "Reorder one confusing screen."],
+        checks: [
+          { q: "Usability testing should:", options: ["Observe without coaching", "Tell users every answer", "Test only the designer", "Hide failures"], answer: 0, explanation: "Minimal coaching reveals real usability." },
+          { q: "A high-severity issue:", options: ["Blocks or confuses the core task", "Is only cosmetic", "Uses a different icon", "Has no evidence"], answer: 0, explanation: "Severity considers task impact." },
+          { q: "After testing, the first fix should:", options: ["Target the highest-impact blocked task", "Change every color", "Add new features", "Ignore evidence"], answer: 0, explanation: "Prioritize evidence that blocks goals." }
+        ],
+        finish: ["Test real tasks.", "Record evidence.", "Fix high-impact friction.", "Next: finish the mobile concept."]
+      },
+      {
+        title: "Capstone Mobile Concept",
+        focus: "Deliver a scoped mobile concept, prototype, evidence, implementation plan, and release risks.",
+        why: "A concept becomes credible when it shows user evidence, interaction, and practical delivery constraints.",
+        simpleExplanation: "User -> problem -> flow -> prototype -> test -> backlog -> risks.",
+        visual: "Problem\nPrototype\nTest evidence\nImplementation backlog\nRelease risks",
+        examples: ["A student study buddy app.", "A 5-screen prototype with accessibility states.", "A backlog separates MVP from post-launch features."],
+        practice: "Create a clickable 5-screen prototype, a 1-page user problem statement, 3 test findings, a prioritized backlog, and release risks.",
+        steps: ["Name user and problem.", "Scope the MVP.", "Complete the prototype.", "Present test evidence.", "Document risks and next release."],
+        exercises: ["Remove one untested feature.", "Add a recovery state.", "Present the result in 5 minutes."],
+        checks: [
+          { q: "A strong MVP scope:", options: ["Solves one core task reliably", "Includes every feature", "Ignores tests", "Uses no evidence"], answer: 0, explanation: "Scope should fit a validated goal." },
+          { q: "Release risks should:", options: ["Name impact and mitigation", "Stay hidden", "Use only technical jargon", "Have no owner"], answer: 0, explanation: "Risk plans require ownership." },
+          { q: "A final prototype should:", options: ["Include evidence and clear implementation priority", "Only look polished", "Ignore accessibility", "Have no next step"], answer: 0, explanation: "Evidence and backlog make a concept actionable." }
+        ],
+        finish: ["Present scope and evidence.", "Keep the MVP focused.", "Document risks and backlog.", "This completes Mobile App Development."]
+      }
+    ]
+  },
+  "Photography": {
+    level: "Beginner", time: "4 weeks",
+    description: "Capture stronger photographs through composition, light, camera settings, editing, and visual storytelling.",
+    intro: "Use deliberate practice and accessible phone or camera tools to make and explain intentional images.",
+    outcome: "Create a coherent five-image photo story with an editing and storytelling rationale.",
+    lessons: [
+      {
+        title: "Seeing and Composition",
+        focus: "Arrange frame, balance, leading lines, negative space, and subject clarity.",
+        why: "Composition tells the viewer where to look and what the image means.",
+        simpleExplanation: "Choose a subject, remove distraction, use a frame or line, and give the subject intentional space.",
+        visual: "Subject -> focal line -> background -> negative space",
+        examples: ["A subject sits on a third line instead of every frame center.", "Leading steps guide attention toward a doorway.", "Empty space on the subject's gaze side creates direction."],
+        practice: "Take 12 frames of one everyday subject. Use centered, thirds, leading-line, and negative-space compositions. Choose 3 and explain one reason for each.",
+        steps: ["Choose one subject.", "Clear distraction.", "Try 4 compositions.", "Check the frame edges.", "Select 3 evidence shots."],
+        exercises: ["Photograph a leading line.", "Try a 1/3 and centered frame.", "Remove one background distraction."],
+        checks: [
+          { q: "Negative space should:", options: ["Support the subject or meaning", "Hide every detail", "Be random", "Reduce focus"], answer: 0, explanation: "Empty space can direct attention and emotion." },
+          { q: "Leading lines guide:", options: ["The viewer's eye", "Only the camera battery", "File names", "The sensor color"], answer: 0, explanation: "Lines can lead toward or through the focal point." },
+          { q: "A strong composition first asks:", options: ["What should the viewer see first?", "How many filters to add?", "Which social app?", "How to blur all"], answer: 0, explanation: "Priority defines composition." }
+        ],
+        finish: ["Plan the first glance.", "Remove visual conflict.", "Use line and space intentionally.", "Next: shape the image with light."]
+      },
+      {
+        title: "Light and Exposure",
+        focus: "Use direction, quality, highlights, shadows, ISO, aperture, and shutter intentionally.",
+        why: "Light determines mood, separation, detail, and whether a camera setting is readable.",
+        simpleExplanation: "Find the light, expose for the intended tone, and control motion and depth deliberately.",
+        visual: "Front light: even\nSide light: texture\nBack light: outline or silhouette",
+        examples: ["Window side light reveals facial shape.", "A fast shutter freezes a ball at midair.", "A dark shadow adds mood only if skin or detail remains visible."],
+        practice: "Photograph one object in front, side, and back light. Then shoot one moving subject at a slower and faster shutter. Compare and label one successful choice.",
+        steps: ["Choose a subject.", "Find three light directions.", "Set exposure.", "Freeze or blur motion.", "Protect important highlights."],
+        exercises: ["Take one side-light portrait.", "Freeze one movement.", "Correct a blown highlight."],
+        checks: [
+          { q: "Side light is useful for:", options: ["Reveal texture and shape", "Removing every shadow", "Adding no detail", "Making blur"], answer: 0, explanation: "Oblique light creates form through shadows." },
+          { q: "A faster shutter helps:", options: ["Freeze motion", "Darken by itself", "Remove exposure", "Create blur"], answer: 0, explanation: "Short exposure captures less subject movement." },
+          { q: "An overexposed highlight:", options: ["May lose important detail", "Is always better", "Is invisible", "Improves exposure"], answer: 0, explanation: "Blown highlights cannot recover missing detail." }
+        ],
+        finish: ["Observe light before shooting.", "Choose motion and exposure deliberately.", "Protect meaningful detail.", "Next: control focus and camera tools."]
+      },
+      {
+        title: "Focus and Camera Control",
+        focus: "Control focus, depth of field, stability, focal length, ISO, and motion.",
+        why: "Correct focus and stability make the image communicate clearly.",
+        simpleExplanation: "Choose what must be sharp, use enough depth, and remove unintended blur.",
+        visual: "Wide aperture -> shallow depth\nNarrow aperture -> more depth\nHigh shutter + stable support -> less motion blur",
+        examples: ["A portrait focuses on the nearest eye.", "A landscape uses a narrower aperture for foreground and horizon.", "A sharp subject uses a fast shutter or support."],
+        practice: "Take 6 frames: 3 portrait depth choices and 3 landscape/stability choices. Record aperture, shutter, or phone-mode settings and explain the sharpest result.",
+        steps: ["Choose the focus point.", "Set depth or mode.", "Support or brace the camera.", "Capture 2–3 frames.", "Select one and justify."],
+        exercises: ["Focus on a portrait eye.", "Increase depth of field.", "Remove camera shake."],
+        checks: [
+          { q: "For a portrait, focus usually begins at:", options: ["The closest eye", "The background", "The corner", "A random shadow"], answer: 0, explanation: "The eye is the primary portrait detail." },
+          { q: "A narrow aperture often provides:", options: ["More depth of field", "Less depth of field", "No detail", "Only blur"], answer: 0, explanation: "Smaller aperture keeps more plane sharp." },
+          { q: "Unwanted motion blur can be reduced by:", options: ["A faster shutter or support", "A dimmer view", "A random crop", "A lower image count"], answer: 0, explanation: "Shorter exposure or stable support limits blur." }
+        ],
+        finish: ["Choose the exact focus point.", "Control depth intentionally.", "Support the camera for sharpness.", "Next: edit with purpose."]
+      },
+      {
+        title: "Editing with Intention",
+        focus: "Crop, exposure, color, skin tone, contrast, consistency, and non-destructive edits.",
+        why: "Editing is the controlled completion of a visual decision, not a repair for every mistake.",
+        simpleExplanation: "Keep the original, make small global corrections, then apply local adjustments only where they support the story.",
+        visual: "Original -> crop -> exposure -> contrast -> color -> local detail -> export",
+        examples: ["A crop removes 10% distraction and strengthens the subject.", "White balance becomes neutral before creative grading.", "Three images use similar contrast and color."],
+        practice: "Edit 5 frames in Snapseed or Lightroom Mobile. Keep originals. Apply crop, exposure, contrast, and consistent grade. Export 1 JPEG and write why each change helped.",
+        steps: ["Keep originals.", "Correct exposure and white balance.", "Crop for purpose.", "Apply consistent color.", "Export a manageable JPEG."],
+        exercises: ["Create a before/after pair.", "Fix a white-balance problem.", "Apply one consistent preset to a set."],
+        checks: [
+          { q: "A non-destructive edit:", options: ["Keeps the original and tracks changes", "Deletes the source", "Edits every pixel randomly", "Saves only one low-quality copy"], answer: 0, explanation: "The original remains available for recovery." },
+          { q: "A crop should:", options: ["Strengthen subject and remove distraction", "Always rotate", "Change resolution", "Hide poor focus"], answer: 0, explanation: "Cropping changes frame emphasis." },
+          { q: "Consistent color across a story:", options: ["Creates visual coherence", "Makes every subject identical", "Requires no white balance", "Removes detail"], answer: 0, explanation: "Consistent treatment supports a series." }
+        ],
+        finish: ["Preserve originals.", "Correct exposure before styling.", "Keep a coherent edit across a set.", "Next: turn frames into story."]
+      },
+      {
+        title: "Visual Storytelling",
+        focus: "Sequence establishing, detail, action, portrait, and closing images into a clear narrative.",
+        why: "A set of related images communicates context and progression better than isolated shots.",
+        simpleExplanation: "Choose a theme and 5 roles: context, subject, action, detail, conclusion.",
+        visual: "Establish -> introduce -> act -> detail -> close",
+        examples: ["A morning market story starts with location, subject, transaction, detail, and final light.", "A study story shows desk setup, action, struggle, detail, and result.", "A misleading crop is replaced with a wider establishing frame."],
+        practice: "Plan a 5-photo story. Write each shot role, shoot it, sequence all frames, and ask a peer to narrate the story without captions.",
+        steps: ["Define the story question.", "Assign 5 shot roles.", "Shoot variations.", "Sequence in a narrative.", "Ask for a caption-free interpretation."],
+        exercises: ["Create an establishing shot.", "Make a close detail.", "Close with a changed situation."],
+        checks: [
+          { q: "An establishing shot:", options: ["Shows where or context", "Only closes the story", "Has no subject", "Replaces every detail"], answer: 0, explanation: "It orients the viewer." },
+          { q: "A photo story should:", options: ["Sequence images with a clear progression", "Use random subjects", "Repeat one frame", "Hide the context"], answer: 0, explanation: "Sequence creates narrative." },
+          { q: "A closing image should:", options: ["Show consequence or resolution", "Always be blank", "Remove the subject", "Only show metadata"], answer: 0, explanation: "It completes the visual progression." }
+        ],
+        finish: ["Assign roles before shooting.", "Sequence for narrative.", "Let a peer test interpretation.", "Next: ship the capstone."]
+      },
+      {
+        title: "Capstone Photo Story",
+        focus: "Plan, shoot, edit, sequence, present, and explain a coherent five-image story.",
+        why: "A complete story proves technical skill, editorial judgment, and ownership of a clear idea.",
+        simpleExplanation: "Theme -> shot plan -> 5 strong frames -> consistent edit -> caption -> review.",
+        visual: "1 context\n2 subject\n3 action\n4 detail\n5 close",
+        examples: ["A five-image campus club activity story.", "A day-in-the-life portrait series.", "A themed texture story with five coherent crops."],
+        practice: "Shoot and edit a 5-image story. Use one topic, record rights/consent, keep a consistent style, sequence the frames, and present a 100-word rationale.",
+        steps: ["Write a theme and shot plan.", "Get consent for identifiable people.", "Shoot 10–15 candidates.", "Edit 5 frames consistently.", "Present and explain choices."],
+        exercises: ["Create a final sequence.", "Write short captions.", "Ask a peer to identify the story in 30 seconds."],
+        checks: [
+          { q: "A strong photo story uses:", options: ["A coherent theme and sequence", "Five unrelated random frames", "Only one crop", "No explanation"], answer: 0, explanation: "Theme and sequence create meaning." },
+          { q: "Before photographing identifiable people:", options: ["Get appropriate consent", "Assume consent", "Hide the camera", "Post the private context"], answer: 0, explanation: "Consent and privacy matter." },
+          { q: "The final rationale should explain:", options: ["Purpose, choices, and editing consistency", "Only camera gear", "No edit decisions", "The raw file count"], answer: 0, explanation: "Rationale turns output into intentional work." }
+        ],
+        finish: ["Plan and sequence the story.", "Use consistent edits.", "Respect consent and privacy.", "This completes Photography."]
+      }
+    ]
+  },
+  "Public Speaking": {
+    level: "Beginner", time: "3 weeks",
+    description: "Plan and deliver clear, confident presentations with strong structure, delivery, and audience connection.",
+    intro: "Learn purpose, story, rehearsal, voice, body language, visuals, and practical feedback.",
+    outcome: "Deliver a timed five-minute presentation and revise it from audience feedback.",
+    lessons: [
+      { title: "Purpose and Audience", focus: "Choosing one message and adapting it to listener needs.", examples: ["Example: a status update becomes a decision request.", "Example: technical detail is adjusted.", "Example: an audience takes one clear action."] },
+      { title: "Structure and Story", focus: "Hook, point, evidence, transition, and close.", examples: ["Example: a personal example supports a claim.", "Example: a talk has one central idea.", "Example: a close repeats the action."] },
+      { title: "Voice and Body Language", focus: "Pace, pause, emphasis, posture, eye contact, and gestures.", examples: ["Example: a pause replaces filler.", "Example: pace is varied.", "Example: an open posture supports trust."] },
+      { title: "Visual Aids", focus: "Slides that support attention instead of repeating text.", examples: ["Example: one idea per slide.", "Example: a chart tells one story.", "Example: text is legible."] },
+      { title: "Questions and Practice", focus: "Rehearsal, anxiety management, listening, and handling questions.", examples: ["Example: a hard question is restated.", "Example: an unknown answer is honest.", "Example: a timed rehearsal improves pace."] },
+      { title: "Capstone Presentation", focus: "Creating, rehearsing, delivering, and improving a complete talk.", examples: ["Example: a five-minute talk.", "Example: peer feedback.", "Example: a revised recording."] }
+    ]
+  },
+  "Python": {
+    level: "Beginner", time: "5 weeks",
+    description: "Use Python for clear scripts, logic, files, data, automation, and dependable small tools.",
+    intro: "Learn readable syntax and practical problem solving from the first script to a final automation project.",
+    outcome: "Automate a small real workflow and explain the script, tests, and edge cases.",
+    lessons: [
+      { title: "Python Setup and Values", focus: "Environment, variables, types, input, output, and basic operations.", examples: ["Example: a greeting script.", "Example: a number is converted to text.", "Example: a variable name is corrected."] },
+      { title: "Conditionals and Loops", focus: "Decisions, iteration, ranges, and predictable control flow.", examples: ["Example: a pass/fail check.", "Example: a list is counted.", "Example: a loop avoids an infinite condition."] },
+      { title: "Functions and Collections", focus: "Reusable functions, lists, dictionaries, and transformation.", examples: ["Example: a report function.", "Example: a task dictionary.", "Example: a list is filtered."] },
+      { title: "Files and Data", focus: "Reading and writing text or CSV data safely.", examples: ["Example: a CSV summary.", "Example: a file is closed with context management.", "Example: an invalid row is reported."] },
+      { title: "Errors and Testing", focus: "Exception handling, validation, tracebacks, and repeatable checks.", examples: ["Example: a missing file.", "Example: bad input.", "Example: a function is tested with edge cases."] },
+      { title: "Capstone Automation", focus: "Building, testing, documenting, and running a practical workflow.", examples: ["Example: a file organizer.", "Example: a report generator.", "Example: a checklist reminder."] }
+    ]
+  },
+  "Self Improvement": {
+    level: "Beginner", time: "4 weeks",
+    description: "Build realistic habits, improve focus and self-regulation, and use reflection to make sustainable progress.",
+    intro: "Learn goal design, habit cues, environment, energy, feedback, setback recovery, and consistent review.",
+    outcome: "Complete a four-week personal improvement plan with measurable reviews.",
+    lessons: [
+      { title: "Define a Meaningful Goal", focus: "Values, outcome, behavior, and a clear success measure.", examples: ["Example: vague improvement becomes a repeatable behavior.", "Example: a goal is scoped.", "Example: a baseline is recorded."] },
+      { title: "Small Habits and Cues", focus: "Tiny actions, cues, routines, rewards, and repetition.", examples: ["Example: ten-minute study habit.", "Example: existing cue anchors a new routine.", "Example: reward is immediate."] },
+      { title: "Environment and Energy", focus: "Reducing friction, protecting rest, attention, and realistic workload.", examples: ["Example: a phone is moved away.", "Example: an important block is scheduled.", "Example: sleep limits are respected."] },
+      { title: "Consistency and Tracking", focus: "Streak-free progress, check-ins, and useful measures.", examples: ["Example: a missed day is recovered.", "Example: a tracker identifies patterns.", "Example: quantity is matched to quality."] },
+      { title: "Setbacks and Feedback", focus: "Relapse, self-compassion, review, and adjustment.", examples: ["Example: a difficult week becomes data.", "Example: an environment problem is fixed.", "Example: help is requested."] },
+      { title: "Capstone Four-Week Plan", focus: "Combining goal, routine, evidence, review, and next adjustment.", examples: ["Example: study consistency.", "Example: sleep routine.", "Example: weekly reflection."] }
+    ]
+  },
+  "UI/UX Design": {
+    level: "Intermediate", time: "5 weeks",
+    description: "Research users, structure journeys, design clear interfaces, prototype, test, and communicate rationale.",
+    intro: "Learn human-centered design from evidence and flows through visual hierarchy, accessibility, and usability testing.",
+    outcome: "Present a tested mobile or web redesign with a clear problem-to-solution rationale.",
+    lessons: [
+      { title: "User Needs and Research", focus: "Questions, observation, pain points, and design assumptions.", examples: ["Example: neutral interview questions.", "Example: behavior differs from stated preference.", "Example: an insight is evidence-linked."] },
+      { title: "Journeys and Information Architecture", focus: "Tasks, steps, content structure, and navigation.", examples: ["Example: a signup journey.", "Example: a confusing label is tested.", "Example: an empty state is designed."] },
+      { title: "Wireframes and Visual Hierarchy", focus: "Layout, grouping, primary action, and progressive disclosure.", examples: ["Example: a low-fidelity flow.", "Example: whitespace creates hierarchy.", "Example: two important actions compete."] },
+      { title: "Interaction and Accessibility", focus: "States, feedback, keyboard use, contrast, labels, and inclusive patterns.", examples: ["Example: a loading state.", "Example: an error stays visible.", "Example: focus is not trapped."] },
+      { title: "Prototyping and Usability Testing", focus: "Clickable prototypes, task scripts, observations, and priorities.", examples: ["Example: a first-time test.", "Example: the user finds the wrong action.", "Example: a revision is justified by evidence."] },
+      { title: "Capstone UX Case Study", focus: "Problem, research, decisions, prototype, tests, and next steps.", examples: ["Example: a redesign.", "Example: a before-and-after.", "Example: a measured usability improvement."] }
+    ]
+  },
+  "Video Editing": {
+    level: "Beginner", time: "4 weeks",
+    description: "Plan, cut, refine, caption, export, and publish clear short-form or documentary video stories.",
+    intro: "Use free editing tools to build a strong story with purpose, pacing, audio, captions, and responsible assets.",
+    outcome: "Export a polished one-minute video story with a repeatable editing rationale.",
+    lessons: [
+      { title: "Story and Shot Planning", focus: "Objective, audience, shot list, b-roll, rights, and beginning-middle-end.", examples: ["Example: a student story outline.", "Example: five complementary shots.", "Example: unlicensed clips are avoided."] },
+      { title: "Selection and Rough Cut", focus: "Reviewing clips, trimming, continuity, and a clear sequence.", examples: ["Example: an opening establishes context.", "Example: a weak take is removed.", "Example: a jump cut is repaired."] },
+      { title: "Pacing and J and L Cuts", focus: "Timing, rhythm, dialogue, transitions, and emotional beats.", examples: ["Example: a 20-second sequence.", "Example: a pause supports impact.", "Example: a transition carries meaning."] },
+      { title: "Sound and Captions", focus: "Dialogue, music, levels, noise, readable captions, and accessibility.", examples: ["Example: voice is balanced over music.", "Example: captions match speech.", "Example: a sound-only version is tested."] },
+      { title: "Color and Export", focus: "Basic correction, consistency, resolution, frame rate, and platform export.", examples: ["Example: phone footage is normalized.", "Example: a vertical export is checked.", "Example: file size is reviewed."] },
+      { title: "Capstone Short Video", focus: "Final edit, peer review, revision, title, thumbnail, and export.", examples: ["Example: a one-minute campus story.", "Example: a final cut checklist.", "Example: a readable thumbnail."] }
+    ]
+  }
+};
+
+Object.entries(standardCurriculumBlueprints).forEach(([title, blueprint]) => {
+  const skill = skillCatalog.find((entry) => entry.title === title);
+  if (!skill) return;
+  skill.level = blueprint.level;
+  skill.time = blueprint.time;
+  skill.description = blueprint.description;
+  skill.intro = blueprint.intro;
+  skill.outcome = blueprint.outcome;
+  skill.roadmap = [
+    "Stage 1: Learn the core ideas and mental models.",
+    "Stage 2: Explore real tools and worked examples.",
+    "Stage 3: Practice a focused task and test the result.",
+    "Stage 4: Complete and present a capstone project."
+  ];
+  skill.objectives = ["Learn the core workflow", "Practise with real tools", "Finish a verified project"];
+  skill.lessonDetails = blueprint.lessons.map((lesson, index) => {
+    const nextTitle = blueprint.lessons[index + 1]?.title || "";
+    const examples = lesson.examples.join("\n\n");
+    const practicePrompt = lesson.practice
+      || `Open ${standardToolMap[title] || "an appropriate free tool"} and complete "${lesson.title}". First write a clear success check, then work through one guided example before adding a constraint or real input.`;
+    return {
+      title: lesson.title,
+      description: lesson.focus,
+      introduction: lesson.introduction
+        || `In this lesson you will develop practical competence in ${lesson.title.toLowerCase()} for ${title}. The goal is not only to understand the concept, but to make, test, explain, and improve a real result.`,
+      why: lesson.why || lesson.focus,
+      simpleExplanation: lesson.simpleExplanation
+        || `Learn the core idea, turn it into a smallest useful example, test the result, explain the choice, and improve one specific thing.`,
+      analogy: lesson.analogy
+        || `Think of ${lesson.title} as a training drill: isolate the skill, repeat it slowly, inspect the evidence, then apply it in a complete situation.`,
+      visual: lesson.visual
+        || `Learn → Explore → Practice → Check → Finish\nTopic: ${lesson.title}\nCore focus: ${lesson.focus}`,
+      explanation: lesson.explanation
+        || `${lesson.focus} Start with one concrete result, identify the decisions that shape it, apply the method step by step, and verify the result against a clear criterion.`,
+      examples,
+      interactive: practicePrompt,
+      commonMistakes: lesson.commonMistakes || ["Trying to learn every related topic before practising", "Changing several variables without isolating the result", "Skipping verification and review", "Using the first answer instead of improving it"],
+      memoryAid: `${title}: plan the result, make the smallest useful example, check the evidence, improve once.`,
+      steps: lesson.steps || [
+        `Read the objective and define what success for "${lesson.title}" looks like.`,
+        "Open the listed tool and prepare a minimal example.",
+        "Complete one worked example without changing unrelated details.",
+        "Repeat the task with a new input or constraint.",
+        "Check acceptance criteria, save the result, and explain one improvement."
+      ],
+      exercises: lesson.exercises || [
+        `Complete a small guided example for "${lesson.title}".`,
+        `Repeat the task with a new input and explain what changed.`,
+        `Compare your first result with a revised result and keep the revision with the best evidence.`
+      ],
+      checks: lesson.checks || [
+        { q: `A learner is trying to complete "${lesson.title}" but changes every variable at once. What should they do first?`, options: ["Keep changing everything", "Isolate one variable and verify the result", "Skip the practice", "Copy another learner's final result"], answer: 1, explanation: "Isolating one variable makes cause and effect visible and makes the learning repeatable." },
+        { q: `What is the clearest evidence that a learner understands this lesson?`, options: ["They can name a long definition", "They can complete and explain a practical result", "They have watched several videos", "They have hidden their mistakes"], answer: 1, explanation: "A usable result plus a clear explanation demonstrates applied understanding." },
+        { q: `When should a learner revise a first attempt?`, options: ["Only after it is perfect", "After a clear check identifies one improvement", "Never", "Before defining success"], answer: 1, explanation: "Revision should be tied to a specific acceptance criterion or feedback point." }
+      ],
+      quiz: { q: `What is the most effective next step after completing "${lesson.title}"?`, options: ["Check the result and improve one specific thing", "Start a different skill immediately", "Ignore feedback", "Memorize without practising"], answer: 0 },
+      miniProject: lesson.miniProject
+        || `Create a concrete ${title} mini-project for "${lesson.title}". Use accessible tools, save the result, and document one success check plus one specific improvement.`,
+      summary: Array.isArray(lesson.finish)
+        ? lesson.finish.join("\n")
+        : `You unlocked a practical ${lesson.title} method that is usable in the next stage of ${title}.`,
+      revision: lesson.revision
+        || `Key idea: ${lesson.focus}. Before continuing, explain the result, show the evidence, and name one next improvement.`,
+      nextLesson: nextTitle
+    };
+  });
+  skill.lessons = skill.lessonDetails.map((lesson) => lesson.title);
+  skill.modules = skill.lessons;
+  skill.curriculum = {
+    beginner: skill.lessonDetails.slice(0, 2),
+    intermediate: skill.lessonDetails.slice(2, 4),
+    advanced: skill.lessonDetails.slice(4)
+  };
+});
+
+const socialClippingLessonBlueprint = [
+  {
+    title: "Finding the Clip-Worthy Moment",
+    focus: "Identify hooks, emotions, stakes, questions, reveals, and shareable moments in long-form footage.",
+    why: "A strong short clip starts with a complete idea, not a random segment.",
+    simpleExplanation: "Mark moments that contain a clear tension, promise, or payoff and make sense without the full context.",
+    visual: "Hook -> context -> tension -> payoff -> share",
+    examples: ["A founder says \"We lost the first 12 clients\" at 18:30; the hook becomes a 12-second stakes reveal.", "A guest asks a surprising question that creates an immediate conflict.", "A 40-minute tutorial has one 25-second step-by-step result."],
+    practice: "Open a licensed or owned 20-minute video. Mark five candidate timestamps, define one hook and one payoff for each, and choose one 20–45 second clip.",
+    steps: ["Review with timestamps.", "Mark 10 candidate moments.", "Define hook and payoff.", "Remove anything needing hidden context.", "Choose the strongest clip."],
+    exercises: ["Create 3 hook alternatives.", "Find one emotional spike.", "Mark a clear clip beginning and end."],
+    checks: [
+      { q: "A clip-worthy moment should:", options: ["Contain a hook and a payoff", "Start in the middle only", "Use random footage", "Depend on the full 20-minute episode"], answer: 0, explanation: "A short clip needs its own beginning and result." },
+      { q: "The first 2 seconds should:", options: ["Create a clear reason to continue", "Show a logo slowly", "Hide the topic", "Repeat the outro"], answer: 0, explanation: "Immediate interest protects retention." },
+      { q: "A safe source should:", options: ["Be owned or licensed", "Be downloaded without permission", "Use private faces", "Ignore consent"], answer: 0, explanation: "Clipping must respect rights and privacy." }
+    ],
+    finish: ["Choose moments with a complete idea.", "Use owned or licensed footage.", "Give every clip a hook and payoff.", "Next: structure the edit."]
+  },
+  {
+    title: "Edit for Retention",
+    focus: "Use jump cuts, pacing, pattern breaks, open loops, and intentional context for a strong short-form edit.",
+    why: "Retention improves when every cut advances the promise and no beat feels unnecessary.",
+    simpleExplanation: "Trim before the idea, tighten each sentence, and use a pattern break only when it adds meaning.",
+    visual: "0-2 sec promise\n2-10 sec evidence\n10-20 sec tension\n20-30 sec payoff",
+    examples: ["Remove filler and repeated phrases without changing meaning.", "Use a 1-second visual reaction to reset attention.", "End on the result instead of a slow paragraph."],
+    practice: "Import your chosen clip into CapCut or DaVinci Resolve. Remove dead air, build a 20–45 second sequence, and preview it with sound off.",
+    steps: ["Cut dead air.", "Place the hook at zero.", "Shorten repeated explanations.", "Use 2–4 meaningful visual changes.", "Check the final 3 seconds."],
+    exercises: ["Remove 10 seconds of filler.", "Create a visual pattern break.", "End on an observable result."],
+    checks: [
+      { q: "A jump cut should:", options: ["Remove unnecessary time", "Create random visual change", "Hide missing context", "Add every pause"], answer: 0, explanation: "Purposeful cuts remove friction." },
+      { q: "A pattern break should:", options: ["Support the idea", "Appear every second", "Replace the message", "Hide a bad hook"], answer: 0, explanation: "Visual changes work when they clarify or emphasize." },
+      { q: "A good ending:", options: ["Pay off the opening promise", "Fade into a random outro", "Repeat the intro", "Leave the result missing"], answer: 0, explanation: "Closure improves satisfaction and completion." }
+    ],
+    finish: ["Trim with the hook in mind.", "Use cuts for meaning.", "Test the payoff at the end.", "Next: design captions."]
+  },
+  {
+    title: "Captions and On-Screen Text",
+    focus: "Create accurate, readable captions and a one-line on-screen hierarchy.",
+    why: "Most short-form viewers watch without sound or need readable emphasis.",
+    simpleExplanation: "Accurate words first, 2–3 lines maximum, readable contrast, and no duplicate wall of text.",
+    visual: "Large line: claim\nSmall line: source or context\nCaption: accurate 1–2 lines",
+    examples: ["A claim appears in bold as a 5-word highlight.", "Names are spelled correctly and names of brands are capped.", "Captions break on phrase boundaries instead of a single word."],
+    practice: "Generate captions in your editor, correct proper nouns, add one text highlight, and preview at 320px. Test with sound muted.",
+    steps: ["Generate a draft transcript.", "Correct names and terms.", "Split captions by phrase.", "Set safe margins.", "Verify muted playback."],
+    exercises: ["Fix 5 caption words.", "Make a 5-word highlight.", "Review a 320px preview."],
+    checks: [
+      { q: "Which caption style is clearest?", options: ["2 short readable lines", "A 8-line transcript", "Unreadable decorative text", "Captions behind a speaker"], answer: 0, explanation: "Short lines protect readability." },
+      { q: "An on-screen highlight should:", options: ["Repeat the spoken claim clearly", "Show every word", "Cover the speaker", "Use unreadable contrast"], answer: 0, explanation: "Highlighting should guide attention." },
+      { q: "Caption accuracy matters because:", options: ["Misspellings and wrong meaning reduce trust", "It is decorative", "Only audio matters", "It slows exports"], answer: 0, explanation: "Viewers trust correct words." }
+    ],
+    finish: ["Correct machine captions.", "Keep text within safe areas.", "Verify muted playback.", "Next: brand the clip."]
+  },
+  {
+    title: "Branding and Platform Adaptation",
+    focus: "Adapt safe zones, aspect ratio, logo use, color, type, and CTA to each platform.",
+    why: "A clip may fail to read when safe areas, text positions, or caption styles differ across platforms.",
+    simpleExplanation: "Keep brand elements consistent while adapting framing, length, captions, and safe zones per platform.",
+    visual: "9:16 phone\n1:1 or 4:5 feed\nLinkedIn: 1:1 or 16:9",
+    examples: ["A 9:16 TikTok/Reels export keeps text away from UI.", "LinkedIn uses a 1:1 or 16:9 crop with a clearer title card.", "A brand logo appears only in the bottom-right if it does not cover content."],
+    practice: "Export one clip into 9:16, 1:1, and 16:9 frames. Inspect safe zones, text positions, and speaker crops; choose the least intrusive brand marks.",
+    steps: ["Choose platform sizes.", "Reframe the speaker.", "Move text to safe areas.", "Apply consistent brand marks.", "Preview each export."],
+    exercises: ["Create 9:16 and 1:1 exports.", "Move one logo to a safe zone.", "Check if captions remain readable."],
+    checks: [
+      { q: "Platform adaptation should:", options: ["Reframe while preserving the message", "Stretch every crop", "Hide the speaker", "Remove all captions"], answer: 0, explanation: "Adaptation protects meaning and readability." },
+      { q: "A logo should:", options: ["Stay out of UI and speaker areas", "Cover the mouth", "Use maximum size", "Change on every cut"], answer: 0, explanation: "Branding should not compete with content." },
+      { q: "The safest source for responsive crops is:", options: ["Enough headroom and clean edges", "A tightly cropped original", "A tiny file", "A single fixed frame"], answer: 0, explanation: "Extra headroom enables clean reframing." }
+    ],
+    finish: ["Adapt framing per platform.", "Keep captions and logos in safe areas.", "Preserve brand consistency.", "Next: rights and publishing."]
+  },
+  {
+    title: "Rights, Privacy, and Publishing",
+    focus: "Confirm rights, consent, music licensing, sensitive data, captions, and platform disclosures.",
+    why: "A popular clip can still be unusable or harmful if ownership or privacy is not resolved.",
+    simpleExplanation: "Use owned/licensed assets, respect consent and local policy, remove sensitive data, and keep a publish record.",
+    visual: "Asset source -> rights -> consent -> privacy check -> caption -> publish",
+    examples: ["A podcast clip is used only if the distribution license permits clips.", "A person's face is blurred where consent is unclear.", "A financial claim is accompanied by an accurate caption."],
+    practice: "Create a rights checklist for one clip. Record source, license, speaker consent, music source, sensitive-data review, and platform permissions.",
+    steps: ["Check source rights.", "Confirm music rights.", "Review faces and private data.", "Write an honest caption.", "Save approval evidence."],
+    exercises: ["Create a source log.", "Replace an unlicensed track.", "Blur or remove sensitive text."],
+    checks: [
+      { q: "Before publishing, confirm:", options: ["Rights, consent, and sensitive-data handling", "Only view count", "Only app name", "A friend's impression"], answer: 0, explanation: "Publishing combines legal and privacy review." },
+      { q: "An unlicensed music track should:", options: ["Be replaced or removed", "Stay if only 10 seconds", "Be hidden in a screenshot", "Be assumed safe"], answer: 0, explanation: "Copyright and platform policies require licensed audio." },
+      { q: "A clip with unknown consent:", options: ["Should not publish identifiable people until resolved", "Is safe if popular", "Needs only a logo", "Needs no review"], answer: 0, explanation: "Consent and privacy must be clear." }
+    ],
+    finish: ["Keep a rights log.", "Review privacy and consent.", "Publish accurate content.", "Next: measure and improve."]
+  },
+  {
+    title: "Retention Review and Capstone",
+    focus: "Measure opening hold, completion, rewatches, saves, negative feedback, and revise clips using evidence.",
+    why: "Analytics become useful when they explain the next edit rather than only showing a view count.",
+    simpleExplanation: "Check first 3 seconds, 50%/90% completion, replay, saves, and one audience comment, then revise one variable.",
+    visual: "Export -> publish -> 24-hour sample -> retention drop -> one edit -> re-test",
+    examples: ["A 40% opening drop means the first seconds are unclear.", "A replay spike supports a visual instruction.", "Low saves can indicate weak usefulness rather than bad pacing."],
+    practice: "Create a 3-platform clip package from one source video. Publish in a safe test account if available. Review retention after 24 hours and write one revision for each clip.",
+    steps: ["Create 3 platform versions.", "Set one success measure.", "Publish or share a test.", "Review retention and feedback.", "Revise and document."],
+    exercises: ["Compare two hooks.", "Find the largest retention drop.", "Update one clip and explain the change."],
+    checks: [
+      { q: "A 50% opening drop suggests:", options: ["The first seconds need a clearer promise", "More logos", "A longer intro", "No hook"], answer: 0, explanation: "Early loss indicates the opening failed to earn attention." },
+      { q: "The strongest revision approach:", options: ["Change one variable and compare", "Change every element", "Ignore data", "Copy another account exactly"], answer: 0, explanation: "One variable isolates a learning." },
+      { q: "The capstone should include:", options: ["Three clips, rights review, metrics, and revisions", "One random export", "No caption", "No source"], answer: 0, explanation: "The full package demonstrates the workflow." }
+    ],
+    finish: ["Review one retention signal.", "Change one variable at a time.", "Save a rights and revision log.", "This completes Social Media Video Clipping."]
+  }
+];
+
+const socialSkill = skillCatalog.find((skill) => skill.title === "Social Media Video Clipping");
+if (socialSkill) {
+  socialSkill.lessonDetails = socialClippingLessonBlueprint.map((lesson, index) => ({
+    ...lesson,
+    interactive: lesson.practice,
+    exercises: lesson.exercises,
+    commonMistakes: ["Starting at the source beginning instead of the strongest idea", "Ignoring rights or consent", "Changing every platform format at once", "Publishing without a retention review"],
+    memoryAid: "Hook, context, pace, captions, rights, and review.",
+    quiz: lesson.checks[0],
+    checks: lesson.checks,
+    miniProject: `Create and review the Social Media Video Clipping work for "${lesson.title}". Save or share the result and explain one improvement.`,
+    summary: lesson.finish.join("\n"),
+    revision: lesson.finish.join(" "),
+    nextLesson: socialClippingLessonBlueprint[index + 1]?.title || ""
+  }));
+  socialSkill.lessons = socialSkill.lessonDetails.map((lesson) => lesson.title);
+  socialSkill.modules = socialSkill.lessons;
+  socialSkill.curriculum = {
+    beginner: socialSkill.lessonDetails.slice(0, 2),
+    intermediate: socialSkill.lessonDetails.slice(2, 4),
+    advanced: socialSkill.lessonDetails.slice(4)
+  };
+}
+
+const batchFiveLessonBlueprint = {
+  "Public Speaking": [
+    {
+      title: "Purpose, Audience, and Message",
+      focus: "Choose one audience takeaway and adapt structure to purpose.",
+      why: "A talk becomes memorable when the listener knows why it matters and what to remember.",
+      simpleExplanation: "Audience -> one main message -> two or three proofs -> one next action.",
+      visual: "Who is listening? What should they know? What should they do?",
+      examples: ["A status talk becomes a decision request.", "A classroom talk reduces five claims to one central argument.", "A speech to peers uses a short personal example."],
+      practice: "Write a one-sentence audience takeaway, two supporting reasons, and one requested action. Ask a peer to repeat the takeaway.",
+      steps: ["Name the audience.", "Write the one-line takeaway.", "Choose 2 proofs.", "Define the closing action.", "Test listener recall."],
+      exercises: ["Rewrite a long topic as one takeaway.", "Adapt the same message for a manager and peer.", "Remove one irrelevant detail."],
+      checks: [
+        { q: "A strong talk should begin with:", options: ["A clear audience purpose", "Every statistic", "A random story", "The last slide"], answer: 0, explanation: "Purpose directs structure." },
+        { q: "A listener should be able to repeat:", options: ["The one central takeaway", "Every sentence", "Every chart", "The speaker's notes"], answer: 0, explanation: "Recall verifies clarity." },
+        { q: "If a detail does not support the takeaway:", options: ["Remove or relocate it", "Keep it for length", "Read it twice", "Hide it"], answer: 0, explanation: "Relevant proof protects attention." }
+      ],
+      finish: ["Define audience and purpose.", "Build around one takeaway.", "End with a clear action.", "Next: structure the talk."]
+    },
+    {
+      title: "Structure and Story",
+      focus: "Use hook, point, evidence, transition, and close.",
+      why: "A clear sequence makes it easy to follow and remember.",
+      simpleExplanation: "Open with meaning, prove it, transition once, and close with the audience takeaway.",
+      visual: "Hook -> Point -> Proof -> Implication -> Action",
+      examples: ["Hook: a result. Point: why it matters. Proof: one example. Close: one action.", "A personal story should connect to the lesson, not replace it.", "A talk outline is shorter than the final script."],
+      practice: "Create a 5-minute talk outline with hook, point, 2 examples, transition, close, and backup question.",
+      steps: ["Write the hook.", "State the central point.", "Choose 2 proofs.", "Plan one transition.", "Write the close."],
+      exercises: ["Record a 30-second outline.", "Replace an unrelated story.", "Practice the close twice."],
+      checks: [
+        { q: "A hook should:", options: ["Create relevance or tension quickly", "Introduce every detail", "Hide the topic", "Copy the close"], answer: 0, explanation: "A hook earns attention." },
+        { q: "A transition should:", options: ["Explain the relationship to the next idea", "Reset the deck", "Repeat the old point", "Start a new topic randomly"], answer: 0, explanation: "Transitions preserve continuity." },
+        { q: "A close should:", options: ["Repeat the takeaway and action", "Add new evidence", "Apologize for length", "End abruptly"], answer: 0, explanation: "Closure reinforces recall." }
+      ],
+      finish: ["Follow hook-point-proof-transition-action.", "Keep stories relevant.", "Finish clearly.", "Next: use voice and body language."]
+    },
+    {
+      title: "Voice, Pace, and Presence",
+      focus: "Control pace, pauses, emphasis, posture, eye contact, and filler words.",
+      why: "Delivery makes meaning audible and visible.",
+      simpleExplanation: "Speak in clear units, pause at meaning shifts, emphasize one word per phrase, and look at listeners.",
+      visual: "Pause -> emphasize -> breathe -> continue",
+      examples: ["Pause after a claim instead of filling it.", "Mark 3 words to emphasize in a short script.", "Record twice at different pace."],
+      practice: "Record a 60-second talk. Listen once for pace and filler, mark 3 pauses, and rerecord after removing one repeated filler.",
+      steps: ["Mark the script.", "Time one paragraph.", "Add pauses.", "Practice standing or sitting tall.", "Rerecord."],
+      exercises: ["Remove filler words.", "Practice a 2-second pause.", "Compare fast and measured reads."],
+      checks: [
+        { q: "A pause is useful for:", options: ["A meaning shift or key point", "Every word", "Hiding poor structure", "Ending a sentence randomly"], answer: 0, explanation: "Purposeful silence adds emphasis." },
+        { q: "Posture should:", options: ["Support calm open presence", "Distract with movement", "Hide the speaker", "Replace the message"], answer: 0, explanation: "Posture supports credibility." },
+        { q: "Filler words often indicate:", options: ["The speaker needs a planned pause", "The audience wants jargon", "The topic is complete", "A stronger chart"], answer: 0, explanation: "A silent pause is usually clearer." }
+      ],
+      finish: ["Control pace and pauses.", "Emphasize meaning.", "Reduce filler.", "Next: support the talk visually."]
+    },
+    {
+      title: "Visual Aids",
+      focus: "Create slides that support attention instead of repeating text.",
+      why: "Visual aids should clarify evidence or emotion, not compete with the speaker.",
+      simpleExplanation: "One idea per visual, readable at the back of the room, and a clear source.",
+      visual: "One claim -> one visual -> one interpretation",
+      examples: ["A chart labels only the trend needed.", "A photograph has a short caption.", "No slide contains the full script."],
+      practice: "Create 4 slides for a short talk. Each slide has one idea and no more than 20 visible words. Test readability on a phone-sized preview.",
+      steps: ["Outline the 4 ideas.", "Add only useful visual evidence.", "Label trends.", "Check contrast and size.", "Practice without reading slides."],
+      exercises: ["Remove 30 words from a slide.", "Turn a table into one trend.", "Add a clear source."],
+      checks: [
+        { q: "A useful slide:", options: ["Supports one point", "Contains the complete speech", "Uses tiny text", "Has unrelated clips"], answer: 0, explanation: "A slide should reduce cognitive load." },
+        { q: "A chart needs:", options: ["A clear takeaway and source", "No labels", "Every raw row", "Random colors"], answer: 0, explanation: "Context and source support interpretation." },
+        { q: "A speaker should:", options: ["Explain the visual, not read it", "Turn toward the screen", "Use every word", "Skip the message"], answer: 0, explanation: "Visual and spoken language should complement each other." }
+      ],
+      finish: ["Use one idea per visual.", "Check size and source.", "Speak to the audience, not slides.", "Next: manage questions."]
+    },
+    {
+      title: "Questions and Rehearsal",
+      focus: "Prepare for questions, rehearse timing, and handle uncertainty honestly.",
+      why: "Repetition and prediction make the talk reliable under pressure.",
+      simpleExplanation: "Rehearse in timed passes, mark likely questions, and use a calm listen-answer-link structure.",
+      visual: "Listen -> clarify -> answer -> link to main message",
+      examples: ["Unknown answer: state what is known and offer to verify.", "Complex question: restate it in one sentence.", "Hostile question: keep the answer calm and factual."],
+      practice: "Rehearse the full talk twice. Ask a peer 5 questions, restate 2, and answer without invented facts.",
+      steps: ["Time 3 rehearsal passes.", "Mark difficult transitions.", "Prepare 5 likely questions.", "Restate first.", "Verify unknown facts."],
+      exercises: ["Handle a difficult question.", "Say an honest unknown.", "Rehearse the opening and close."],
+      checks: [
+        { q: "If a fact is unknown:", options: ["Verify and return later", "Invent confidence", "Change the question", "Hide the uncertainty"], answer: 0, explanation: "Honesty preserves trust." },
+        { q: "A question should be:", options: ["Restated briefly before answering", "Interrupted", "Ignored", "Answered with the original speech"], answer: 0, explanation: "Restatement confirms meaning." },
+        { q: "Rehearsal should include:", options: ["Timing and transitions", "Only memorizing", "No audience", "Every possible sentence"], answer: 0, explanation: "The talk should flow reliably." }
+      ],
+      finish: ["Rehearse timing.", "Prepare question paths.", "Restate and verify.", "Next: complete the capstone."]
+    },
+    {
+      title: "Capstone Presentation",
+      focus: "Create, rehearse, deliver, and revise a timed 5-minute presentation.",
+      why: "A complete performance connects purpose, structure, voice, visual aids, and feedback.",
+      simpleExplanation: "Plan -> rehearse -> deliver -> gather feedback -> revise.",
+      visual: "Purpose\nOutline\nVisuals\nTimed rehearsal\nAudience feedback",
+      examples: ["A student presents a class project.", "A speaker receives one clarity and one delivery note.", "The recording improves one opening sentence."],
+      practice: "Deliver a timed 5-minute talk. Record it, ask for one clarity and one delivery feedback, and revise the opening and one transition.",
+      steps: ["Select one topic.", "Create the outline and 3 visuals.", "Rehearse twice.", "Deliver and record.", "Revise from specific feedback."],
+      exercises: ["Time the talk.", "Add one visual.", "Improve one transition."],
+      checks: [
+        { q: "A strong capstone includes:", options: ["Clear purpose, timed rehearsal, visuals, and feedback", "Only memorization", "No structure", "No practice"], answer: 0, explanation: "The full path demonstrates skill." },
+        { q: "Feedback should be:", options: ["Specific and actionable", "A simple like", "Personal criticism", "Ignored"], answer: 0, explanation: "Specific notes guide revision." },
+        { q: "Revision should change:", options: ["One clear issue at a time", "The whole topic randomly", "The audience", "Every visual"], answer: 0, explanation: "Focused change reveals improvement." }
+      ],
+      finish: ["Plan, rehearse, deliver.", "Collect actionable feedback.", "Revise one clear issue.", "This completes Public Speaking."]
+    }
+  ],
+  "Python": [
+    {
+      title: "Python Setup and First Script",
+      focus: "Set up Python, variables, types, input, output, and first scripts.",
+      why: "Readable syntax and clear execution make Python a practical automation starting point.",
+      simpleExplanation: "A script runs line by line, variables hold values, and print displays output.",
+      visual: "name=input(...)\\nprint(f\"Hello {name}\")",
+      examples: ["name = 'Mina'", "score = 72", "print(f'Total: {score}')"],
+      practice: "Open Google Colab or VS Code. Create a script that asks for a name and goal, prints a summary, and reruns with 2 inputs.",
+      steps: ["Open Python.", "Create variables.", "Accept input.", "Format output.", "Run twice."],
+      exercises: ["Print 3 values.", "Convert text input to an integer.", "Format a greeting."],
+      checks: [
+        { q: "Which function prints output?", options: ["print()", "echo()", "show()", "write()"], answer: 0, explanation: "print writes output to the terminal." },
+        { q: "Which symbol assigns a value?", options: ["=", "==", "=>", "!="], answer: 0, explanation: "Assignment uses one equals sign." },
+        { q: "A variable stores:", options: ["A named value", "Only a line", "No data", "A file name only"], answer: 0, explanation: "Variables make values reusable." }
+      ],
+      finish: ["Set up and run Python.", "Know variables and input.", "Format output clearly.", "Next: control flow."]
+    },
+    {
+      title: "Conditionals and Loops",
+      focus: "Make decisions with if/elif/else and repeat work with for and while.",
+      why: "Real scripts respond to different values and repeat predictable work.",
+      simpleExplanation: "Check a condition, choose a branch, and repeat only while there is work.",
+      visual: "if score >= 70:\\n pass\\nelse:\\n review",
+      examples: ["Pass/fail score.", "Loop through a task list.", "Count down only until 0."],
+      practice: "Write a grade checker and a task printer. Test pass, fail, empty list, and 5 tasks.",
+      steps: ["Write a condition.", "Use elif branches.", "Loop over a list.", "Handle empty input.", "Print actual and expected."],
+      exercises: ["Check positive/negative.", "Print 1–10.", "Classify a score."],
+      checks: [
+        { q: "== checks:", options: ["Equality", "Assignment", "File size", "Import"], answer: 0, explanation: "== compares values." },
+        { q: "for is useful for:", options: ["Iterating a known collection", "No repetition", "Random CSS", "One JSON key"], answer: 0, explanation: "for visits collection items." },
+        { q: "A while loop needs:", options: ["A clearly changing exit condition", "No condition", "An image", "Only print"], answer: 0, explanation: "The condition must eventually become false." }
+      ],
+      finish: ["Use conditions for decisions.", "Use for/while with clear exits.", "Test edge values.", "Next: functions."]
+    },
+    {
+      title: "Functions and Collections",
+      focus: "Reuse behavior with functions and organize data with lists and dictionaries.",
+      why: "Functions prevent duplication and collections represent real lists and entities.",
+      simpleExplanation: "A function takes inputs and returns a result; a list holds sequence, dict holds named fields.",
+      visual: "def summarize(items): ...\\ntasks=[]\\nstudent={'name':'Mina','score':82}",
+      examples: ["def average(values)", "tasks.append('Review')", "student['name']"],
+      practice: "Build a function that averages a list and a dictionary-based student summary. Test empty list and 5 values.",
+      steps: ["Write a function.", "Choose input and return.", "Add list operations.", "Use dict keys.", "Handle empty data."],
+      exercises: ["Write square(n).", "Return a list of completed tasks.", "Summarize a dict."],
+      checks: [
+        { q: "def creates:", options: ["A function", "A CSS rule", "A loop only", "A class only"], answer: 0, explanation: "def declares a Python function." },
+        { q: "A dict uses:", options: ["Key/value pairs", "Only positions", "Only text files", "Only sets"], answer: 0, explanation: "Dict keys map to values." },
+        { q: "A function should:", options: ["Have one clear responsibility", "Always print", "Use random global state", "Never return"], answer: 0, explanation: "Focused functions are testable." }
+      ],
+      finish: ["Reuse code with functions.", "Use lists and dicts appropriately.", "Return clear results.", "Next: files."]
+    },
+    {
+      title: "Files and CSV Data",
+      focus: "Read and write text/CSV safely and summarize real tabular data.",
+      why: "Automation often starts with a file and ends with a report.",
+      simpleExplanation: "Open with with, inspect headers and rows, validate types, and write a clear output.",
+      visual: "with open('data.csv') as f:\\n reader=csv.DictReader(f)",
+      examples: ["Read a CSV of 20 purchases.", "Write a summary report.", "Skip a row missing a score."],
+      practice: "Use Colab or VS Code. Read a small CSV, validate 3 fields, calculate a summary, and write an output CSV.",
+      steps: ["Create sample CSV.", "Open with context manager.", "Validate rows.", "Calculate summary.", "Write output."],
+      exercises: ["Count rows.", "Calculate an average.", "Write missing-row errors."],
+      checks: [
+        { q: "csv.DictReader returns:", options: ["Rows as dictionaries", "Only line numbers", "A video", "A CSS file"], answer: 0, explanation: "Headers become dictionary keys." },
+        { q: "with open() helps:", options: ["Close files reliably", "Ignore errors", "Create no file", "Delete data"], answer: 0, explanation: "The context closes resources." },
+        { q: "Before numeric totals:", options: ["Validate and convert types", "Assume every value", "Delete headers", "Print only"], answer: 0, explanation: "CSV values may arrive as strings." }
+      ],
+      finish: ["Use context managers.", "Validate CSV fields.", "Write repeatable reports.", "Next: errors and testing."]
+    },
+    {
+      title: "Errors and Testing",
+      focus: "Catch exceptions, validate input, write repeatable checks, and read tracebacks.",
+      why: "Reliable scripts explain failure and recover safely.",
+      simpleExplanation: "Try a risky operation, catch the expected error, test normal and edge cases, and keep debugging evidence.",
+      visual: "try:\\n value=int(input())\\nexcept ValueError:\\n print('Enter an integer')",
+      examples: ["Missing file.", "Invalid integer.", "Empty list average."],
+      practice: "Write a script with try/except and 3 assertions. Test valid input, text input, missing file, and empty list.",
+      steps: ["Identify risky operations.", "Catch specific errors.", "Add input validation.", "Write assertions.", "Read the traceback."],
+      exercises: ["Handle missing file.", "Reject non-integer.", "Test an empty list."],
+      checks: [
+        { q: "except ValueError handles:", options: ["Invalid numeric conversion", "Every computer error", "No error", "CSS only"], answer: 0, explanation: "ValueError matches bad value conversion." },
+        { q: "A test should:", options: ["Set input and expected output", "Hide failures", "Randomly print", "Delete code"], answer: 0, explanation: "Repeatable tests compare actual to expected." },
+        { q: "A traceback helps:", options: ["Locate the failing line and type", "Hide errors", "Format CSS", "Stop validation"], answer: 0, explanation: "It shows call context and exception." }
+      ],
+      finish: ["Catch expected exceptions.", "Validate input.", "Test edge cases.", "Next: capstone automation."]
+    },
+    {
+      title: "Capstone Python Automation",
+      focus: "Build, test, document, and run a practical file or report automation.",
+      why: "A complete tool proves syntax, logic, files, error handling, and verification work together.",
+      simpleExplanation: "Input -> validate -> process -> write output -> test -> document.",
+      visual: "CSV/file -> validation -> transformation -> report -> sample run",
+      examples: ["Rename files safely.", "Summarize a CSV.", "Generate a study checklist."],
+      practice: "Build a CSV summarizer or file organizer. Add error handling, tests, sample input/output, and usage instructions.",
+      steps: ["Choose one workflow.", "Write the input contract.", "Process safely.", "Write output.", "Test and document."],
+      exercises: ["Run normal and empty cases.", "Handle one bad row.", "Save sample output."],
+      checks: [
+        { q: "A capstone should:", options: ["Save repeatable output", "Only print one demo", "Ignore invalid input", "Have no instructions"], answer: 0, explanation: "A tool should produce useful verified output." },
+        { q: "Tests should include:", options: ["Normal and edge cases", "Only success", "No expected value", "Only screenshots"], answer: 0, explanation: "Edge cases reveal weak assumptions." },
+        { q: "Documentation should explain:", options: ["Input, output, and run command", "Only one quote", "No files", "The author's opinion"], answer: 0, explanation: "Users need a repeatable execution path." }
+      ],
+      finish: ["Combine validation and automation.", "Test normal and edge paths.", "Save sample output and instructions.", "This completes Python."]
+    }
+  ],
+  "UI/UX Design": [
+    {
+      title: "User Needs and Research",
+      focus: "Observe users, ask neutral questions, find patterns, and separate evidence from assumptions.",
+      why: "Design decisions improve when based on observed behavior rather than guesswork.",
+      simpleExplanation: "Ask what happened, observe what users do, and summarize only repeated evidence.",
+      visual: "Observation -> pain point -> pattern -> design hypothesis",
+      examples: ["A signup is abandoned because the form asks for a rare field.", "A user says they want speed but repeatedly chooses a safe option.", "Three interviews reveal a scheduling issue."],
+      practice: "Create a 5-question interview guide for one app task. Interview 3 consenting adults and summarize patterns without personal details.",
+      steps: ["Choose a task.", "Ask neutral questions.", "Record behaviors.", "Find repeated patterns.", "Write design hypotheses."],
+      exercises: ["Remove a leading question.", "Create an evidence statement.", "Translate a quote into a pain point."],
+      checks: [
+        { q: "A neutral question:", options: ["Does not imply one answer", "Leads to approval", "Uses a product name", "Gives the solution"], answer: 0, explanation: "Neutral wording preserves the user's view." },
+        { q: "Observation is strongest when:", options: ["It records what happened", "It repeats opinions", "It is anonymous only", "It changes the task"], answer: 0, explanation: "Behavior evidence is observable." },
+        { q: "A design hypothesis should:", options: ["Identify a problem and proposed change", "State a final fact", "Hide evidence", "Name every feature"], answer: 0, explanation: "Hypotheses guide testable design." }
+      ],
+      finish: ["Observe real behavior.", "Use neutral questions.", "Separate evidence and assumptions.", "Next: structure journeys."]
+    },
+    {
+      title: "Journey and Information Architecture",
+      focus: "Map tasks, steps, content structure, navigation, and empty/error paths.",
+      why: "Users need a clear path from intention to completion.",
+      simpleExplanation: "A journey is one user goal, each screen decision, and each recovery state.",
+      visual: "Start -> action -> system state -> result -> recovery",
+      examples: ["A password reset includes request, email, validation, success, and expired-link recovery.", "An app menu has 4 primary destinations.", "A search page has empty and no-result states."],
+      practice: "Map one core task in Figma or a whiteboard. Include entry, 3 decisions, success, and 2 recovery states.",
+      steps: ["Write the core goal.", "List task steps.", "Add states.", "Reduce duplicate screens.", "Label every action."],
+      exercises: ["Add an empty state.", "Add an expired-link state.", "Remove one unnecessary screen."],
+      checks: [
+        { q: "An information architecture test asks:", options: ["Can users find and predict categories?", "Is every icon colorful?", "Can animation hide text?", "Is the page full?"], answer: 0, explanation: "Information structure makes content findable." },
+        { q: "A recovery state should:", options: ["Offer a next step", "Repeat the error", "Hide the action", "End the flow"], answer: 0, explanation: "Recovery preserves task progress." },
+        { q: "A journey is complete when:", options: ["It includes entry, decision, success, and recovery", "It has only one screen", "It uses no labels", "It skips errors"], answer: 0, explanation: "Real use includes alternatives." }
+      ],
+      finish: ["Map the full task.", "Include recovery states.", "Keep navigation predictable.", "Next: wireframe and hierarchy."]
+    },
+    {
+      title: "Wireframes and Visual Hierarchy",
+      focus: "Create low-fidelity layouts with clear content, hierarchy, one primary action, and 44px targets.",
+      why: "Wireframes let teams test structure before visual polish.",
+      simpleExplanation: "Structure first, hierarchy second, polish last.",
+      visual: "Context -> heading -> content -> primary action -> support",
+      examples: ["A signup screen uses one primary action and a clear secondary sign-in link.", "A dashboard puts status before secondary metrics.", "A card uses a title, summary, and action."],
+      practice: "Sketch 3 phone wireframes for the core task. Use placeholders, one primary action per screen, and a 44px target minimum.",
+      steps: ["Choose content.", "Place hierarchy.", "Add target sizes.", "Label actions.", "Review in grayscale."],
+      exercises: ["Turn a cluttered screen into 3 zones.", "Add one primary action.", "Increase weak contrast."],
+      checks: [
+        { q: "Wireframes should prioritize:", options: ["Structure and flow", "Final photos", "Shadows", "Brand animation"], answer: 0, explanation: "Wireframes test layout before polish." },
+        { q: "A strong hierarchy uses:", options: ["Content order and emphasis", "Every element in the same size", "Random placement", "Hidden labels"], answer: 0, explanation: "Hierarchy creates reading order." },
+        { q: "A primary action should:", options: ["Be clear and reachable", "Have the smallest target", "Vary randomly", "Depend on hover"], answer: 0, explanation: "Clear primary actions reduce friction." }
+      ],
+      finish: ["Structure before polish.", "Keep one primary action.", "Protect touch targets.", "Next: interaction and accessibility."]
+    },
+    {
+      title: "Interaction and Accessibility",
+      focus: "Define states, feedback, labels, contrast, keyboard focus, motion, and assistive context.",
+      why: "A polished interface must work for varied input and accessibility needs.",
+      simpleExplanation: "Every action needs a label, visible state, feedback, and an accessible alternative.",
+      visual: "Label + state + feedback + error recovery",
+      examples: ["A submit button shows loading and success.", "An error remains next to the field.", "A modal manages focus and closes with Escape."],
+      practice: "Audit 3 prototype screens. Add labels, focus states, error text, contrast checks, and a no-motion alternative.",
+      steps: ["List states.", "Label controls.", "Add feedback.", "Check contrast and focus.", "Test keyboard."],
+      exercises: ["Fix an unlabeled icon.", "Add an inline error.", "Remove a motion-only signal."],
+      checks: [
+        { q: "A control should have:", options: ["A clear accessible name", "Only an icon", "No label", "No feedback"], answer: 0, explanation: "Names describe function to assistive tools." },
+        { q: "Focus state should:", options: ["Remain visible", "Match nothing", "Disappear", "Use only hover"], answer: 0, explanation: "Keyboard users need visible focus." },
+        { q: "Error feedback should:", options: ["State what failed and what to do", "Only turn red", "Hide the field", "Block every retry"], answer: 0, explanation: "Actionable errors aid recovery." }
+      ],
+      finish: ["Label controls and states.", "Protect contrast and focus.", "Provide accessible feedback.", "Next: prototype and test."]
+    },
+    {
+      title: "Prototype and Usability Test",
+      focus: "Build clickable flows, observe first-time users, and prioritize evidence-based fixes.",
+      why: "Usability testing reveals what labels and screens actually communicate.",
+      simpleExplanation: "Give a task, observe, ask no leading questions, record friction, revise, and retest.",
+      visual: "Task -> first use -> friction -> issue -> fix -> retest",
+      examples: ["A participant misses Saved; the icon lacks a label.", "A back button loses draft progress.", "A three-step setup fails for 2 of 5 users."],
+      practice: "Create a clickable 4-screen prototype. Ask 3 people to complete one task without coaching. Record success, time, and 1–3 friction points.",
+      steps: ["Define the task.", "Prototype one flow.", "Observe 3 users.", "List high-impact issues.", "Fix and retest."],
+      exercises: ["Write a neutral test prompt.", "Add a back-state recovery.", "Revise the weakest label."],
+      checks: [
+        { q: "A usability test prompt should:", options: ["Describe a goal without prescribing controls", "Give exact clicks", "Name the expected answer", "Coach continuously"], answer: 0, explanation: "Neutral tasks reveal real behavior." },
+        { q: "A blocked task is:", options: ["High severity", "A cosmetic issue", "A preference", "A visual effect"], answer: 0, explanation: "Task impact determines severity." },
+        { q: "A redesign should first:", options: ["Fix the highest-impact evidence", "Change every color", "Add 10 features", "Ignore findings"], answer: 0, explanation: "Evidence guides priority." }
+      ],
+      finish: ["Test real goals.", "Record friction.", "Fix highest-impact issues.", "Next: present a case study."]
+    },
+    {
+      title: "Capstone UX Case Study",
+      focus: "Present problem, research, decisions, prototype, tests, and a prioritized next step.",
+      why: "A case study demonstrates not just a polished screen but a reasoned design process.",
+      simpleExplanation: "Problem -> evidence -> concept -> prototype -> test -> change -> next.",
+      visual: "Before -> insight -> wireframe -> prototype -> test -> revised design",
+      examples: ["A signup redesign improves completion.", "A dashboard hierarchy reduces the wrong-click rate.", "A prototype moves to a measured test."],
+      practice: "Create a before/after case study with 1 problem, 3 findings, 1 flow, 1 prototype, 3 test observations, and 3 next decisions.",
+      steps: ["Define scope.", "Add evidence.", "Show 2 design options.", "Document testing.", "Prioritize next work."],
+      exercises: ["Write one research insight.", "Show a before/after wireframe.", "Present the result in 5 minutes."],
+      checks: [
+        { q: "A case study should explain:", options: ["Problem, evidence, decision, test, and next step", "Only the final screen", "Every tool name", "No limitations"], answer: 0, explanation: "Process makes the solution credible." },
+        { q: "A before/after pair should:", options: ["Support a specific insight", "Look different randomly", "Hide the original", "Use no text"], answer: 0, explanation: "Comparison should explain change." },
+        { q: "Next steps should:", options: ["Be prioritized from evidence", "Contain every idea", "Ignore tests", "Repeat the brief"], answer: 0, explanation: "Prioritization turns findings into action." }
+      ],
+      finish: ["Tell the evidence-based story.", "Show the tested change.", "Name next priorities.", "This completes UI/UX Design."]
+    }
+  ]
+};
+
+Object.entries(batchFiveLessonBlueprint).forEach(([title, lessons]) => {
+  const skill = skillCatalog.find((entry) => entry.title === title);
+  if (!skill) return;
+  skill.lessonDetails = lessons.map((lesson, index) => ({
+    ...lesson,
+    interactive: lesson.practice,
+    exercises: lesson.exercises,
+    commonMistakes: ["Skipping the evidence", "Changing several variables at once", "Starting with visual polish", "Not testing the core task"],
+    memoryAid: `${title}: understand, plan, make, test, improve.`,
+    quiz: lesson.checks[0],
+    checks: lesson.checks,
+    miniProject: `Create and review the ${title} work for "${lesson.title}". Save the result and explain one improvement.`,
+    summary: lesson.finish.join("\n"),
+    revision: lesson.finish.join(" "),
+    nextLesson: lessons[index + 1]?.title || ""
+  }));
+  skill.lessons = skill.lessonDetails.map((lesson) => lesson.title);
+  skill.modules = skill.lessons;
+  skill.curriculum = {
+    beginner: skill.lessonDetails.slice(0, 2),
+    intermediate: skill.lessonDetails.slice(2, 4),
+    advanced: skill.lessonDetails.slice(4)
+  };
+});
+
+const videoEditingLessonBlueprint = [
+  {
+    title: "Story and Shot Planning",
+    focus: "Define audience, message, shot list, rights, and beginning-middle-end.",
+    why: "Editing is faster and stronger when the story is planned before the timeline.",
+    simpleExplanation: "Choose one promise, collect shots that prove it, and plan an opening, development, and close.",
+    visual: "Promise -> opening -> proof -> close",
+    examples: ["A campus story: establishing shot, speaker, action, detail, result.", "A product clip: problem, demonstration, benefit, close.", "A rights log tracks every owned or licensed source."],
+    practice: "Create a shot list for a 30–60 second story. Include 6 shots, source rights, an opening, and a clear close.",
+    steps: ["Write one audience takeaway.", "Build a shot list.", "Confirm rights.", "Choose the strongest opening.", "Plan the close."],
+    exercises: ["Write a one-sentence promise.", "List 6 complementary shots.", "Identify one safe source."]
+    ,
+    checks: [
+      { q: "A shot list helps:", options: ["Plan evidence and coverage", "Remove editing", "Hide the story", "Avoid rights"], answer: 0, explanation: "Coverage makes editing possible." },
+      { q: "An opening should:", options: ["Promise the viewer a clear idea", "Show every logo", "Repeat the close", "Ignore consent"], answer: 0, explanation: "The opening earns attention." },
+      { q: "Rights should be checked:", options: ["Before publishing", "Only after a viral view", "Never", "In the final screenshot"], answer: 0, explanation: "Rights protect people and the project." }
+    ],
+    finish: ["Plan the message before the timeline.", "Use owned or licensed footage.", "Choose a clear close.", "Next: build the rough cut."]
+  },
+  {
+    title: "Selection and Rough Cut",
+    focus: "Choose strong clips, remove dead time, establish continuity, and build a clear sequence.",
+    why: "A rough cut proves whether the story works before effects or polish.",
+    simpleExplanation: "Select the best moments, place them in order, and remove anything that does not advance the message.",
+    visual: "Select -> sequence -> trim -> continuity -> rough cut",
+    examples: ["A 3-minute interview becomes a 45-second sequence.", "A repeated explanation is removed.", "A jump cut is repaired with a reaction shot."],
+    practice: "Import clips into Clipchamp, CapCut, or DaVinci Resolve. Build a rough cut and remove 20% of dead time.",
+    steps: ["Create a sequence.", "Place strongest opening.", "Remove repetition.", "Repair continuity.", "Preview start to finish."],
+    exercises: ["Trim 5 clips.", "Remove one repeated phrase.", "Fix one jump cut."],
+    checks: [
+      { q: "A rough cut should prioritize:", options: ["Story clarity before polish", "Effects first", "Every raw clip", "Random transitions"], answer: 0, explanation: "Content should work before decoration." },
+      { q: "Continuity means:", options: ["Shots connect logically", "No cuts are allowed", "Every frame is identical", "The same music only"], answer: 0, explanation: "Continuity preserves spatial and narrative logic." },
+      { q: "A rough cut can be improved by:", options: ["Removing dead time", "Adding every clip", "Hiding poor storytelling", "Ignoring feedback"], answer: 0, explanation: "Editing is selection and reduction." }
+    ],
+    finish: ["Make the story readable first.", "Remove repetition.", "Repair continuity.", "Next: control pacing."]
+  },
+  {
+    title: "Pacing and Transitions",
+    focus: "Use rhythm, pauses, J/L cuts, transitions, and emotional beats.",
+    why: "Pacing controls attention and makes cuts feel intentional.",
+    simpleExplanation: "Cut when a viewer needs the next idea; hold when the image or emotion needs time.",
+    visual: "Beat -> cut -> breathe -> next beat",
+    examples: ["An L cut lets voice continue over a visual.", "A pause preserves a reaction.", "A transition mirrors a concept rather than just effects."],
+    practice: "Create a 20-second sequence. Mark 5 beats, add one J or L cut, and remove two unnecessary transitions.",
+    steps: ["Mark beats.", "Choose cut points.", "Try one J/L cut.", "Remove decorative cuts.", "Preview with sound."],
+    exercises: ["Hold one reaction for 1 second.", "Remove a generic dissolve.", "Add an L cut."],
+    checks: [
+      { q: "A cut should:", options: ["Help the viewer understand or feel", "Use the flashiest effect", "Always happen in 1 second", "Hide missing context"], answer: 0, explanation: "Purpose defines pace." },
+      { q: "An L cut connects:", options: ["Audio and visual across shots", "Only two logos", "A title to a file", "Two tracks randomly"], answer: 0, explanation: "L cuts let sound lead or follow the edit." },
+      { q: "A transition should:", options: ["Support meaning", "Appear everywhere", "Slow every beat", "Replace the story"], answer: 0, explanation: "Transitions are not substitutes for editing." }
+    ],
+    finish: ["Edit to meaning.", "Use J/L cuts deliberately.", "Reduce decorative transitions.", "Next: sound and captions."]
+  },
+  {
+    title: "Sound and Captions",
+    focus: "Balance voice, music, effects, noise, readable captions, and accessibility.",
+    why: "Clear sound and text help audiences understand the story with or without audio.",
+    simpleExplanation: "Voice first, music under it, captions accurate and readable, effects only when meaningful.",
+    visual: "Voice 0dB\nMusic lower\nEffects support\nCaptions readable",
+    examples: ["Dialogue remains clear over a licensed track.", "A word is highlighted only when it adds meaning.", "Captions break on phrase boundaries."],
+    practice: "Balance a 30-second clip, remove avoidable noise, add corrected captions, and test muted and loudspeakers.",
+    steps: ["Clean the voice.", "Set music under speech.", "Add captions.", "Check safe text areas.", "Preview muted."],
+    exercises: ["Lower music under voice.", "Correct 5 caption words.", "Remove a distracting effect."],
+    checks: [
+      { q: "Voice should:", options: ["Remain clearly dominant", "Be always quieter than music", "Have no captions", "Use random noise"], answer: 0, explanation: "Speech is usually the primary information." },
+      { q: "Captions should:", options: ["Be accurate and readable", "Display every breath", "Hide behind speakers", "Use tiny text"], answer: 0, explanation: "Clear captions support comprehension." },
+      { q: "A muted preview tests:", options: ["Whether the visual story remains clear", "Only file size", "Only music", "Only brand"], answer: 0, explanation: "Many viewers watch with sound off." }
+    ],
+    finish: ["Prioritize voice.", "Keep captions accurate.", "Test muted and audible.", "Next: color and export."]
+  },
+  {
+    title: "Color and Export",
+    focus: "Correct exposure and white balance, maintain consistency, choose format, frame rate, and platform export.",
+    why: "Consistent color and correct settings prevent artifacts and platform surprises.",
+    simpleExplanation: "Correct first, grade second, export the requested size and frame rate, then verify playback.",
+    visual: "Fix exposure -> white balance -> consistent grade -> export -> device test",
+    examples: ["A skin tone remains natural while shadows lift.", "All clips use the same contrast scale.", "A 9:16 export keeps the speaker in frame."],
+    practice: "Correct and grade 3 clips, choose 9:16 and 1:1 exports, and verify size, codec, frame rate, and playback.",
+    steps: ["Correct exposure.", "Match white balance.", "Apply consistent grade.", "Choose export settings.", "Preview both formats."],
+    exercises: ["Fix one overexposed clip.", "Match two skin tones.", "Export a 9:16 H.264 file."],
+    checks: [
+      { q: "Color work should begin with:", options: ["A correction pass", "A random filter", "Only export", "No white balance"], answer: 0, explanation: "Correctness comes before style." },
+      { q: "A 9:16 export should:", options: ["Keep speaker and text in safe areas", "Stretch 16:9", "Hide captions", "Ignore the platform"], answer: 0, explanation: "Vertical framing requires deliberate crop." },
+      { q: "After export:", options: ["Verify playback and size", "Delete the source", "Ignore artifacts", "Publish without preview"], answer: 0, explanation: "Real playback catches hidden issues." }
+    ],
+    finish: ["Correct before grade.", "Keep a consistent look.", "Verify export and platform preview.", "Next: publish and review."]
+  },
+  {
+    title: "Capstone Short-Form Package",
+    focus: "Deliver a rights-checked, captioned, platform-ready clip set with a retention review.",
+    why: "A complete package demonstrates story, edit, sound, format, rights, and revision judgment.",
+    simpleExplanation: "One source -> three cuts -> rights log -> exports -> review -> revision.",
+    visual: "Hook package\nVertical export\nSquare export\nCaption set\nRights and revision log",
+    examples: ["A 30-second clip in 9:16 and 1:1.", "One 24-hour retention review.", "A revised opening based on drop-off."],
+    practice: "From one licensed or owned source, publish or prepare 3 platform-ready clips. Include rights, captions, exports, and a one-page retention review.",
+    steps: ["Choose the source.", "Build 3 cuts.", "Add captions and branding.", "Export and preview.", "Review and revise."],
+    exercises: ["Create 9:16 and 1:1 exports.", "Write a rights log.", "Revise one opening."],
+    checks: [
+      { q: "The capstone should include:", options: ["Rights, cuts, captions, exports, and review", "Only one random clip", "No source evidence", "No revision"], answer: 0, explanation: "The complete workflow proves applied skill." },
+      { q: "A retention revision should:", options: ["Change one clear variable", "Change every cut", "Ignore the signal", "Remove the message"], answer: 0, explanation: "Focused revision isolates improvement." },
+      { q: "The final exports should be:", options: ["Verified on real devices or previews", "Never previewed", "The largest file only", "Hidden"], answer: 0, explanation: "Playback verification catches errors." }
+    ],
+    finish: ["Package cuts, rights, and captions.", "Export for target platforms.", "Review one retention signal.", "This completes Video Editing."]
+  }
+];
+
+const videoEditingSkill = skillCatalog.find((skill) => skill.title === "Video Editing");
+if (videoEditingSkill) {
+  videoEditingSkill.lessonDetails = videoEditingLessonBlueprint.map((lesson, index) => ({
+    ...lesson,
+    interactive: lesson.practice,
+    exercises: lesson.exercises,
+    commonMistakes: ["Planning no story", "Ignoring rights", "Changing every variable at once", "Skipping playback verification"],
+    memoryAid: "Plan, cut, pace, caption, export, review.",
+    quiz: lesson.checks[0],
+    checks: lesson.checks,
+    miniProject: `Complete the Video Editing work for "${lesson.title}". Save or share the result and explain one improvement.`,
+    summary: lesson.finish.join("\n"),
+    revision: lesson.finish.join(" "),
+    nextLesson: videoEditingLessonBlueprint[index + 1]?.title || ""
+  }));
+  videoEditingSkill.lessons = videoEditingSkill.lessonDetails.map((lesson) => lesson.title);
+  videoEditingSkill.modules = videoEditingSkill.lessons;
+  videoEditingSkill.curriculum = {
+    beginner: videoEditingSkill.lessonDetails.slice(0, 2),
+    intermediate: videoEditingSkill.lessonDetails.slice(2, 4),
+    advanced: videoEditingSkill.lessonDetails.slice(4)
+  };
+}
 
 // Turn every course module into a complete in-platform lesson. The data below gives
 // each skill its own vocabulary, method, practice, and final deliverable rather
 // than sending learners to another platform.
 const skillTeachingGuides = {
   "HTML & CSS": { core: "semantic structure, layout, and responsive styling", tools: "VS Code with Live Server, or CodePen in a browser", do: "build one section of a responsive student portfolio", check: "Does every image have useful alternative text and does the layout still work at 360px?", project: "a responsive portfolio landing page", output: "the source files and screenshots at mobile and desktop widths" },
-  "HTML": { core: "semantic structure, meaningful elements, and accessible content", tools: "VS Code with a local preview, or CodePen", do: "write a small HTML page using a heading, paragraph, list, link, and image", check: "Can you point to the opening tag, content, and closing tag for each element?", project: "a multi-section HTML profile page", output: "the HTML file and a browser screenshot" },
-  "CSS": { core: "selectors, layout, responsive rules, and visual hierarchy", tools: "VS Code or CodePen plus browser DevTools", do: "style a small card and change one property at a time", check: "Does the page remain readable, usable, and balanced on a narrow screen?", project: "a responsive student dashboard interface", output: "the stylesheet and screenshots at 375px and desktop widths" },
+  "Business Strategies": { core: "customer insight, positioning, value, execution, and evidence", tools: "Google Docs or paper plus a spreadsheet for a simple experiment budget", do: "choose a real customer problem and write one testable strategy hypothesis", check: "Can a reader explain the target customer, problem, offer, channel, and measure of success?", project: "a one-page business strategy and validation plan", output: "a short strategy document, experiment plan, and evidence summary" },
+  "Self Improvement": { core: "goal setting, habits, reflection, wellbeing, and consistent review", tools: "a notes app or paper journal plus a simple weekly checklist", do: "choose one useful behavior and design a small, repeatable habit with a clear cue and reward", check: "Can you complete the habit consistently without relying on perfect motivation?", project: "a four-week personal improvement plan", output: "a habit tracker, weekly reflection, and next-month adjustment" },
   "JavaScript": { core: "values, functions, events, and the DOM", tools: "VS Code or CodePen plus the browser console", do: "write one small function, connect it to a button, and inspect the result", check: "Can you explain what changes when the user clicks and where the data is stored?", project: "an interactive study tracker", output: "the runnable source and a screenshot showing the interaction" },
   "Python": { core: "variables, control flow, functions, and data collections", tools: "Replit or VS Code with Python; run the script in its terminal", do: "solve a small input-to-output problem before looking at a solution", check: "Can you trace the value of each variable line by line?", project: "a command-line study planner", output: "the Python file, sample run, and short run instructions" },
   "UI/UX Design": { core: "user needs, flows, hierarchy, and usability", tools: "Figma starter plan or the free Penpot browser app", do: "sketch a low-fidelity screen for one real student task", check: "Can a first-time user identify the main action in five seconds?", project: "a tested mobile-app onboarding flow", output: "a shareable prototype link or screenshots with one round of test notes" },
@@ -2089,7 +4167,7 @@ const skillTeachingGuides = {
   "Photography": { core: "light, exposure, composition, and visual storytelling", tools: "a phone camera and Snapseed or Lightroom mobile", do: "photograph one subject from three angles and compare the strongest frame", check: "Is the subject clear, the background helpful, and the exposure intentional?", project: "a five-image photo story", output: "the original and edited images with a short note on each choice" },
   "AI Automation": { core: "mapping repetitive work, input-output rules, and human review", tools: "n8n, Make's free plan, or a spreadsheet prototype; use synthetic data only", do: "map a recurring task as a trigger, action, and human review step before building a small safe prototype", check: "What can go wrong and where does a human approve the output?", project: "a safe student-workflow automation plan", output: "a workflow diagram, test cases, and a note naming the human approval step" },
   "AI Prompt Engineering": { core: "clear instructions, context, constraints, and evaluation", tools: "any free AI assistant such as ChatGPT, Gemini, or Claude; use non-sensitive sample text", do: "compare the vague prompt Help me study with a revision that names the topic, learner level, output format, constraints, and a way to verify the answer", check: "Could another person reproduce a useful answer from your prompt?", project: "a tested prompt library for study tasks", output: "three prompts with sample inputs, outputs, and a brief quality check" },
-  "Mathematics": { core: "definitions, worked examples, patterns, and checking", tools: "Desmos or GeoGebra plus paper or a spreadsheet", do: "solve one realistic problem on paper, write a reason beside each step, and verify the result in a graph or calculator", check: "Can you substitute your answer back into the original problem?", project: "a step-by-step problem-solving guide", output: "a worked solution with a verification step and plain-language explanation" },
+  "Social Media Video Clipping": { core: "hooks, pacing, captions, platform formats, rights, and retention", tools: "CapCut, Adobe Express, Descript, or DaVinci Resolve", do: "select one owned or licensed moment and turn it into a 20–45 second platform-ready clip", check: "Does the opening promise, the edit retain attention, and the caption remain accurate?", project: "a three-platform social clip package", output: "three exports, a rights log, captions, and a retention review" },
   "Public Speaking": { core: "purpose, audience, structure, delivery, and rehearsal", tools: "a phone voice recorder, timer, and notes or Google Slides", do: "record a one-minute talk using a hook, one point, one example, and a close; listen back and mark one improvement", check: "Can a listener state your single main message after hearing it once?", project: "a timed five-minute persuasive talk", output: "a timed recording or live delivery plus one peer feedback note" },
   "Video Editing": { core: "story, selection, pacing, audio, and export", tools: "Clipchamp, CapCut, or DaVinci Resolve; free alternatives are fine", do: "import your own or openly licensed clips and make a 20-second sequence with a clear beginning, middle, and end", check: "Does every cut help the viewer understand or feel something?", project: "a one-minute student story", output: "an exported video and a note describing one edit made after review" },
   "Kotlin": { core: "types, functions, null safety, and object-oriented design", tools: "Kotlin Playground in a browser, or IntelliJ IDEA / Android Studio", do: "write a small function, run it with two inputs, and compare the actual output with your prediction", check: "What type does each expression produce and where can null appear?", project: "a Kotlin console study helper", output: "the runnable Kotlin source and two sample runs" },
@@ -2099,13 +4177,29 @@ const skillTeachingGuides = {
 };
 
 const coursePracticeActivities = {
-  Mathematics: [
-    "Choose a real weekly budget question, list the known values and unknown, then write an equation before solving.",
-    "Open Desmos or GeoGebra, graph y = 2x + 3, change the slope, and explain what changed in one sentence.",
-    "Solve a two-step equation on paper, substitute your answer into the original, and correct any mismatch.",
-    "Compare two grocery or phone-plan prices in a spreadsheet using unit price and percentage discount.",
-    "Create a one-page worked example for a classmate, showing each transformation and a final check.",
-    "Explain one solution aloud or in a short screen recording; ask someone to identify the step that was clearest."
+  "Business Strategies": [
+    "Interview or observe three people with a similar problem; record anonymized patterns, repeated frustrations, and important exceptions.",
+    "Write a one-sentence problem statement that names the customer, situation, need, and consequence.",
+    "Create three possible value propositions, then choose the clearest one and explain what a customer can do after using it.",
+    "Sketch a simple channel and revenue assumption in a spreadsheet, separating confirmed facts from guesses.",
+    "Design a low-cost experiment with a specific audience, action, time limit, and measurable success threshold.",
+    "Review the evidence, decide whether to continue, change the offer, or stop, and present the reasoning in a one-page strategy."
+  ],
+  "Self Improvement": [
+    "Choose one meaningful outcome and reduce it to a behavior you can repeat for ten minutes or less.",
+    "Write the cue, routine, and reward for one habit, then complete it in a low-distraction location.",
+    "Remove one friction point from your environment and add one helpful reminder or prepared resource.",
+    "Track the habit for seven days using a simple checkmark, plus one short note on what helped or blocked it.",
+    "Schedule a weekly review, compare progress with your goal, and record one adjustment instead of judging yourself.",
+    "Complete a four-week review: keep what worked, change one weak step, and set a realistic next-month target."
+  ],
+  "Social Media Video Clipping": [
+    "Review a 20-minute licensed or owned video and mark 5 timestamped moments with a hook and payoff.",
+    "Trim the strongest moment into a 20–45 second clip and remove dead air or repeated phrases.",
+    "Generate captions, correct names and terms, and add one readable on-screen highlight.",
+    "Export the clip in 9:16 and 1:1 formats, then inspect safe zones and speaker framing.",
+    "Create a rights log covering source, music, consent, privacy, and platform permissions.",
+    "Review a sample retention chart or peer feedback and make one specific revision to the opening or ending."
   ],
   "Public Speaking": [
     "Use a phone timer and recorder to deliver a 60-second introduction; listen once and note where your main point appears.",
@@ -2122,22 +4216,6 @@ const coursePracticeActivities = {
     "Add readable captions and balance voice against music; preview on a phone-sized screen with sound off.",
     "Edit a one-minute story about a simple campus routine using a shot list and consistent pacing.",
     "Export the final video, watch it from start to finish, and make one revision based on a specific issue you noticed."
-  ],
-  HTML: [
-    "Open CodePen, Replit, or a local index.html file and add a page title, main heading, and short introduction.",
-    "Build an event page with header, main, section, and footer landmarks; preview it in a browser.",
-    "Add a real list, a descriptive link, and an image with useful alt text; navigate the page with the keyboard.",
-    "Create a contact form with visible labels and appropriate input types, then test each field in the browser.",
-    "Turn the earlier pieces into a multi-section profile page with clear headings and one useful call to action.",
-    "Run the page through the browser accessibility tree or an accessibility checker, fix one issue, and save a screenshot."
-  ],
-  CSS: [
-    "Open a starter page in CodePen or DevTools and change one color, spacing, and type rule; note each effect.",
-    "Style a profile card with a consistent spacing scale, readable type, and a visible focus state.",
-    "Build the same three-card layout once with Flexbox and once with Grid, then compare the source and result.",
-    "Add a 375px breakpoint, resize the browser to 375px and 768px, and fix any overflow you find.",
-    "Check text and button contrast with a browser contrast checker, then adjust the weakest pair.",
-    "Finish a responsive student dashboard panel and capture screenshots at phone and desktop widths."
   ],
   Kotlin: [
     "Open Kotlin Playground, run a program that prints a study goal, and change the text before running again.",
@@ -2224,7 +4302,7 @@ function enrichLesson(skill, lesson, index, allLessons) {
     visual: lesson.visual || syntax || `Goal → small example → observe → improve → apply\nTopic: ${title}`,
     code: lesson.code || browserCode,
     explanation: lesson.explanation || `Work in three passes. Pass 1: identify the outcome and the key idea. Pass 2: follow the example and name each choice you make. Pass 3: change one part and explain how the result changes. This method makes learning active instead of passive.`,
-    examples: lesson.examples || `Guided example: ${guide.do}. Keep the first version simple. Then create a second version that improves one choice—clarity, structure, contrast, correctness, or pacing.`,
+    examples: lesson.examples || `Guided example: ${guide.do}. Keep the first version simple. Then create a second version that improves one choice-clarity, structure, contrast, correctness, or pacing.`,
     steps: lesson.steps?.length ? lesson.steps : undefined,
     interactive: `${practicePrompt} Check: ${guide.check} Save: ${guide.output}.`,
     commonMistakes: lesson.commonMistakes?.length ? lesson.commonMistakes : ["Trying to make the first attempt perfect", "Changing several things before checking the result", "Skipping the self-check or feedback step"],
@@ -2243,12 +4321,6 @@ function enrichLesson(skill, lesson, index, allLessons) {
 }
 
 const courseLessonPlans = {
-  HTML: ["Introduction to HTML", "HTML Syntax", "Tags and Elements", "Headings and Paragraphs", "Lists", "Links and Images", "Tables", "Forms and Inputs", "Semantic HTML", "HTML Project"],
-  CSS: ["CSS Syntax", "Selectors", "Colors and Typography", "Box Model", "Flexbox", "CSS Grid", "Positioning", "Responsive Design", "Animations", "CSS Mini Project"],
-  JavaScript: ["Variables and Data Types", "Functions", "Arrays", "Objects", "Conditions and Loops", "DOM Selection", "Events", "Forms and Validation", "Local Storage", "JavaScript Project"],
-  Mathematics: ["Problem-Solving Method", "Algebraic Expressions", "Equations", "Functions and Graphs", "Percentages and Ratios", "Geometry Basics", "Statistics", "Worked Problems", "Mixed Practice", "Mathematics Project"],
-  "Public Speaking": ["Audience and Purpose", "Structure a Clear Talk", "Openings and Stories", "Voice and Pace", "Body Language", "Managing Nerves", "Visual Aids", "Practice and Feedback", "Sample Speech", "Final Presentation"],
-  Photography: ["Camera Basics", "Exposure Triangle", "Composition", "Lighting", "Focus and Motion", "Portraits", "Editing Basics", "Visual Storytelling", "Photo Practice", "Photo Story Project"]
 };
 
 Object.entries(courseLessonPlans).forEach(([title, plan]) => {
@@ -2642,8 +4714,17 @@ function getSavedSkills() {
 }
 
 function saveSavedSkills(skills) {
+  const previous = getSavedSkills();
   writeStorage(STORAGE_KEYS.savedSkills, skills);
-  persistForCurrentUser((user) => backend.replaceSavedSkills(user.id, skills), "save your skills");
+  const next = new Set(skills);
+  const entries = Object.fromEntries([...new Set([...previous, ...skills])]
+    .filter((skillId) => previous.includes(skillId) !== next.has(skillId))
+    .map((skillId) => [skillId, next.has(skillId)]));
+  persistForCurrentUser(
+    (user) => backend.replaceSavedSkills(user.id, skills),
+    "save your skills",
+    { type: "savedSkills", entries }
+  );
 }
 
 function getSkillProgressMap() {
@@ -2679,7 +4760,11 @@ function saveSkillProgress(skillId, updates) {
   const timestamp = Date.now();
   progressMap[skillId] = { ...current, ...updates, lastUpdated: timestamp };
   saveSkillProgressMap(progressMap);
-  persistForCurrentUser((user) => backend.saveProgress(user.id, skillId, progressMap[skillId]), "save your learning progress");
+  persistForCurrentUser(
+    (user) => backend.saveProgress(user.id, skillId, progressMap[skillId]),
+    "save your learning progress",
+    { type: "progress", skillId, progress: progressMap[skillId] }
+  );
   return progressMap[skillId];
 }
 
@@ -2696,7 +4781,10 @@ function getLearningStreak() {
   });
   let streak = 0;
   const today = new Date();
-  for (let i = 0; i < 30; i++) {
+  let startOffset = 0;
+  const todayKey = formatDateKey(today.getTime());
+  if (!days.has(todayKey)) startOffset = 1;
+  for (let i = startOffset; i < startOffset + 30; i++) {
     const check = new Date(today);
     check.setDate(today.getDate() - i);
     const key = `${check.getFullYear()}-${String(check.getMonth() + 1).padStart(2, '0')}-${String(check.getDate()).padStart(2, '0')}`;
@@ -2766,8 +4854,17 @@ function getSavedLessons() {
 }
 
 function saveSavedLessons(list) {
+  const previous = getSavedLessons();
   writeStorage(STORAGE_KEYS.savedLessons, list);
-  persistForCurrentUser((user) => backend.replaceSavedLessons(user.id, list), "save your lessons");
+  const next = new Set(list);
+  const entries = Object.fromEntries([...new Set([...previous, ...list])]
+    .filter((key) => previous.includes(key) !== next.has(key))
+    .map((key) => [key, next.has(key)]));
+  persistForCurrentUser(
+    (user) => backend.replaceSavedLessons(user.id, list),
+    "save your lessons",
+    { type: "savedLessons", entries }
+  );
 }
 
 function toggleLessonBookmark(skillId, lessonTitle) {
@@ -2805,8 +4902,9 @@ function getSkillProgressPercent(skillId) {
   const skill = getSkillById(skillId);
   if (!skill) return 0;
   const progress = getSkillProgress(skillId);
-  const completedCount = progress.completedLessons?.length || 0;
-  return Math.round((completedCount / skill.lessons.length) * 100);
+  const completedTitles = new Set(Array.isArray(progress.completedLessons) ? progress.completedLessons : []);
+  const completedCount = skill.lessons.filter((title) => completedTitles.has(title)).length;
+  return skill.lessons.length ? Math.round((completedCount / skill.lessons.length) * 100) : 0;
 }
 
 function updateSwapRequestBadge(requests) {
@@ -2895,13 +4993,18 @@ async function refreshSwapNotifications() {
 
       const storageKey = `${STORAGE_KEYS.swapNotifications}:${user.id}`;
       const previous = readStorage(storageKey, null);
+      const unseenAcceptances = requests.filter((request) =>
+        request.requesterId === user.id && request.acceptedAt
+        && ["accepted", "completed", "cancelled"].includes(request.status)
+        && !request.acceptanceSeenAt
+      );
+      const seenAcceptanceIds = new Set(unseenAcceptances.length
+        ? await backend.markSwapAcceptanceSeen(unseenAcceptances.map((request) => request.id), user.id)
+        : []);
       for (const request of requests) {
         const prior = previous?.[request.id];
-        if (request.requesterId === user.id && request.acceptedAt
-          && ["accepted", "completed", "cancelled"].includes(request.status) && !request.acceptanceSeenAt) {
-          if (await backend.markSwapAcceptanceSeen(request.id, user.id)) {
-            showToast(`Your exchange request with ${request.peerName} was accepted. Open Menu → Messages to continue.`, "success", 9000);
-          }
+        if (seenAcceptanceIds.has(request.id)) {
+          showToast(`Your exchange request with ${request.peerName} was accepted. Open Menu → Messages to continue.`, "success", 9000);
         } else if (previous && !prior && request.receiverId === user.id && request.status === "requested") {
           showToast(`New skill exchange request from ${request.peerName}.`, "info", 7000);
         } else if (previous && prior && prior.status !== request.status && request.status !== "accepted") {
@@ -3481,7 +5584,7 @@ function attachBrowseInteractions() {
           learningPanel.innerHTML = `
             <h3>Quick results</h3>
             <div class="quick-results">
-              ${matches.slice(0, 6).map((match) => `<div class="quick-item"><a href="skill.html?skill=${match.skillId}&lesson=${encodeURIComponent(match.lessonTitle)}">${match.skillTitle} — ${match.lessonTitle}</a></div>`).join("")}
+              ${matches.slice(0, 6).map((match) => `<div class="quick-item"><a href="skill.html?skill=${match.skillId}&lesson=${encodeURIComponent(match.lessonTitle)}">${match.skillTitle} - ${match.lessonTitle}</a></div>`).join("")}
             </div>
           `;
         } else {
@@ -3534,6 +5637,12 @@ function renderDashboard() {
   const totalMinutes = Math.round(totalSeconds / 60);
   const streak = getLearningStreak();
   const recommendations = computeRecommendations();
+  const progressMap = getSkillProgressMap();
+  const enrolledSkills = Object.keys(progressMap).length;
+  const completedSkills = Object.keys(progressMap).filter((skillId) =>
+    getSkillProgressPercent(skillId) === 100).length;
+  const activeExchanges = readStorage(STORAGE_KEYS.swapRequests, []).filter((request) =>
+    request.status === "accepted").length;
 
   const statsEl = document.getElementById('dashboard-stats');
   if (statsEl) {
@@ -3545,7 +5654,9 @@ function renderDashboard() {
       </div>
       <div class="stat-row">
         <div class="stat-block"><strong>${recommendations.length}</strong><div class="stat-label">new recommendations</div></div>
-        <div class="stat-block"><strong>${Object.keys(getSkillProgressMap()).length}</strong><div class="stat-label">skills in progress</div></div>
+        <div class="stat-block"><strong>${enrolledSkills}</strong><div class="stat-label">skills in progress</div></div>
+        <div class="stat-block"><strong>${completedSkills}</strong><div class="stat-label">skills completed</div></div>
+        <div class="stat-block"><strong>${activeExchanges}</strong><div class="stat-label">active exchanges</div></div>
       </div>
     `;
   }
@@ -3586,14 +5697,24 @@ function renderDashboard() {
   if (progressOverview) {
     const savedSkills = getSavedSkills();
     const progressMap = getSkillProgressMap();
-    const completedLessons = Object.values(progressMap).flatMap((entry) => entry.completedLessons || []);
-    const skillCount = Math.max(savedSkills.length || 1, 1);
-    const percent = Math.min(100, Math.round((completedLessons.length / Math.max(skillCount * 3, 3)) * 100));
+    const trackedSkillIds = new Set([...savedSkills, ...Object.keys(progressMap)]);
+    const lessonCounts = [...trackedSkillIds].map((skillId) => {
+      const skill = getSkillById(skillId);
+      if (!skill) return { total: 0, completed: 0 };
+      const completedTitles = new Set(getSkillProgress(skillId).completedLessons || []);
+      return {
+        total: skill.lessons.length,
+        completed: skill.lessons.filter((title) => completedTitles.has(title)).length
+      };
+    });
+    const completedLessons = lessonCounts.reduce((sum, entry) => sum + entry.completed, 0);
+    const totalLessons = lessonCounts.reduce((sum, entry) => sum + entry.total, 0);
+    const percent = totalLessons ? Math.round((completedLessons / totalLessons) * 100) : 0;
 
     progressOverview.innerHTML = `
       <div class="stat-list">
-        <div class="stat-item"><strong>${savedSkills.length}</strong> skills enrolled</div>
-        <div class="stat-item"><strong>${completedLessons.length}</strong> lessons completed</div>
+        <div class="stat-item"><strong>${trackedSkillIds.size}</strong> skills tracked</div>
+        <div class="stat-item"><strong>${completedLessons} / ${totalLessons}</strong> lessons completed</div>
         <div class="stat-item"><strong>${percent}%</strong> progress</div>
       </div>
       <div class="progress-bar"><span style="width:${percent}%"></span></div>
@@ -3781,7 +5902,7 @@ function renderSkillDetailPage() {
   }
 
   // If a lesson query param is present, open that lesson immediately.
-  // Only do this once (on first load) — otherwise every re-render (e.g.
+  // Only do this once (on first load) - otherwise every re-render (e.g.
   // after clicking Next Lesson) would re-read the same stale URL param
   // and snap the view back to it, undoing in-page navigation.
   const lessonParam = params.get('lesson');
@@ -3922,11 +6043,22 @@ async function handleLoginSubmit(event) {
     form.classList.remove("is-invalid");
     void form.offsetWidth;
     form.classList.add("is-invalid");
-    const messages = invalidInputs.map((input) => {
-      if (input.name === "email" && input.validity.typeMismatch) return "Enter a valid email address.";
-      return `Enter your ${input.name}.`;
-    });
-    if (status) status.textContent = messages.join(" ");
+    const emailInput = form.querySelector('input[name="email"]');
+    const passwordInput = form.querySelector('input[name="password"]');
+    const missingEmail = invalidInputs.includes(emailInput);
+    const missingPassword = invalidInputs.includes(passwordInput);
+    if (status) {
+      status.className = "form-status is-error";
+      if (missingEmail && missingPassword) status.textContent = "Enter your email address and password.";
+      else if (missingEmail) {
+        status.textContent = emailInput.validity.typeMismatch
+          ? "Enter the email address in the highlighted field."
+          : "Enter your email address.";
+      } else {
+        status.textContent = "Enter your password.";
+      }
+    }
+    (missingEmail ? emailInput : passwordInput)?.focus();
     return;
   }
   setLoginCredentialInvalidState(form, false);
@@ -3940,9 +6072,18 @@ async function handleLoginSubmit(event) {
     navigateTo(getPostLoginDestination());
   } catch (error) {
     const message = getUserFacingError(error, "Unable to log in. Please check your details and try again.");
-    if (status) status.textContent = message;
     if (/invalid login credentials|invalid email or password/i.test(error?.message || "")) {
       setLoginCredentialInvalidState(form, true);
+      if (status) {
+        status.className = "form-status is-error";
+        status.textContent = "The email or password is incorrect. Check the highlighted fields.";
+      }
+    } else {
+      setLoginCredentialInvalidState(form, false);
+      if (status) {
+        status.className = "form-status";
+        status.textContent = message;
+      }
     }
     showToast(message, "error");
   } finally {
@@ -4355,7 +6496,10 @@ async function callAccessRequestFunction({ method = "GET", token, body, accessTo
     throw new Error("The access request service returned an invalid response. Please try again later.");
   }
   if (!response.ok) {
-    throw new Error(result.error || "The access request service could not complete this operation.");
+    const requestError = new Error(result.error || "The access request service could not complete this operation.");
+    requestError.code = result.code || "";
+    requestError.status = response.status;
+    throw requestError;
   }
   return result;
 }
@@ -4521,7 +6665,9 @@ async function handleAccessRequestSubmit(event) {
     clearFormDraft(form);
     navigateTo(`signup.html#request=${encodeURIComponent(token)}`);
   } catch (error) {
-    const message = getUserFacingError(error, "Unable to send your access request. Please try again.");
+    const message = error.code === "ACCESS_REQUEST_DELIVERY_UNAVAILABLE"
+      ? "The request service and its email fallback are unavailable. Your request was not sent; please try again later."
+      : getUserFacingError(error, "Unable to send your access request. Please try again.");
     if (status) status.textContent = message;
     showToast(message, "error", 7000);
   } finally {
@@ -4798,11 +6944,12 @@ async function importUserData(event) {
     if (!window.confirm("Importing this backup replaces saved skills, lesson progress, notes, quiz results, and saved lessons for this account. Continue?")) {
       return;
     }
-    await Promise.all([
-      backend.replaceSavedSkills(user.id, data.savedSkills),
-      backend.replaceSavedLessons(user.id, data.savedLessons),
-      backend.replaceLearningProgress(user.id, data.progress)
-    ]);
+    await backend.replaceLearningState(
+      user.id,
+      data.savedSkills,
+      data.savedLessons,
+      data.progress
+    );
     writeStorage(STORAGE_KEYS.savedSkills, data.savedSkills);
     writeStorage(STORAGE_KEYS.progress, data.progress);
     writeStorage(STORAGE_KEYS.savedLessons, data.savedLessons);
@@ -4852,7 +6999,23 @@ function attachContactForm() {
       showToast("Your message was sent. We’ll reply to the email address you provided.", "success", 7000);
     } catch (error) {
       const message = getUserFacingError(error, "Unable to send your message. Please try again.");
-      if (formStatus) formStatus.textContent = message;
+      if (formStatus) {
+        formStatus.replaceChildren();
+        const values = new FormData(contactForm);
+        const name = values.get("name")?.toString().trim() || "";
+        const email = values.get("email")?.toString().trim() || "";
+        const messageBody = values.get("message")?.toString().trim() || "";
+        formStatus.append(document.createTextNode(`${message} `));
+        const emailLink = document.createElement("a");
+        emailLink.href = `mailto:aliyujaxuli@gmail.com?subject=${encodeURIComponent("Skillex contact message")}&body=${encodeURIComponent([
+          `Name: ${name}`,
+          `Email: ${email}`,
+          "",
+          messageBody
+        ].join("\n"))}`;
+        emailLink.textContent = "Email the message";
+        formStatus.append(emailLink);
+      }
       showToast(message, "error");
     } finally {
       if (submit) submit.disabled = false;
@@ -5090,7 +7253,7 @@ function renderSwapSummary() {
   const target = document.getElementById("dashboard-swaps");
   if (!target) return;
   const requests = getSwapRequests();
-  target.innerHTML = requests.length ? `<div class="stat-list">${requests.slice(0, 4).map((request) => `<div class="stat-item"><strong>${escapeHTML(request.peerName)}</strong> — ${escapeHTML(request.learnSkill)} for ${escapeHTML(request.teachSkill)} <span class="status-pill">${escapeHTML(request.status)}</span></div>`).join("")}</div><p class="detail-actions"><a class="btn btn-small" href="swap.html">Manage swaps</a></p>` : `<p>No exchanges yet. <a href="swap.html">Find a student to swap skills with.</a></p>`;
+  target.innerHTML = requests.length ? `<div class="stat-list">${requests.slice(0, 4).map((request) => `<div class="stat-item"><strong>${escapeHTML(request.peerName)}</strong> - ${escapeHTML(request.learnSkill)} for ${escapeHTML(request.teachSkill)} <span class="status-pill">${escapeHTML(request.status)}</span></div>`).join("")}</div><p class="detail-actions"><a class="btn btn-small" href="swap.html">Manage swaps</a></p>` : `<p>No exchanges yet. <a href="swap.html">Find a student to swap skills with.</a></p>`;
 }
 
 function formatMessageDate(value, includeDate = false) {
@@ -5485,7 +7648,24 @@ function initializeMessagesPage() {
       showToast("Report sent to the Skillex moderation team.", "success");
     } catch (error) {
       if (reportStatus) {
-        reportStatus.textContent = getUserFacingError(error, "We couldn't send your report. Check your connection and try again.");
+        const reason = values.get("reason")?.toString() || "member-report";
+        const details = values.get("details")?.toString().trim() || "";
+        const subject = encodeURIComponent(`Skillex message report: ${reason}`);
+        const body = encodeURIComponent([
+          "A Skillex member submitted a message report.",
+          "",
+          `Reason: ${reason}`,
+          `Details: ${details || "No extra details"}`,
+          `Reported user ID: ${reportTarget.reportedUserId}`,
+          `Exchange request ID: ${reportTarget.requestId}`,
+          `Message ID: ${reportTarget.messageId || "Not attached"}`
+        ].join("\n"));
+        reportStatus.replaceChildren();
+        reportStatus.append(document.createTextNode(`${getUserFacingError(error, "We couldn't send your report through the dashboard.")} `));
+        const fallback = document.createElement("a");
+        fallback.href = `mailto:aliyujaxuli@gmail.com?subject=${subject}&body=${body}`;
+        fallback.textContent = "Email the report";
+        reportStatus.append(fallback);
       }
     } finally {
       if (submit) submit.disabled = false;
@@ -5513,14 +7693,39 @@ function initializeMessagesPage() {
     const body = composeInput.value.trim();
     if (!selectedRequest || selectedRequest.status !== "accepted" || !body) return;
     const sendButton = compose.querySelector('button[type="submit"]');
+    const requestId = selectedRequest.id;
+    const optimisticId = `pending-${Date.now()}`;
+    const optimisticRow = document.createElement("div");
+    optimisticRow.className = "messages-bubble-row is-mine";
+    const optimisticBubble = document.createElement("article");
+    optimisticBubble.className = "messages-bubble is-mine messages-bubble--pending";
+    optimisticBubble.dataset.messageId = optimisticId;
+    const optimisticBody = document.createElement("p");
+    optimisticBody.textContent = body;
+    const optimisticTime = document.createElement("time");
+    optimisticTime.textContent = "Sending…";
+    optimisticBubble.append(optimisticBody, optimisticTime);
+    optimisticRow.append(optimisticBubble);
+    thread.append(optimisticRow);
+    thread.scrollTop = thread.scrollHeight;
     if (sendButton) sendButton.disabled = true;
     threadStatus.textContent = "Sending…";
     try {
-      await backend.sendSwapMessage(selectedRequest.id, user.id, body);
+      const sentMessage = await backend.sendSwapMessage(requestId, user.id, body);
+      optimisticBubble.classList.remove("messages-bubble--pending");
+      optimisticBubble.dataset.messageId = sentMessage.id;
+      optimisticBubble.dataset.createdAt = sentMessage.created_at;
+      optimisticTime.textContent = formatMessageDate(sentMessage.created_at);
       composeInput.value = "";
-      await refreshMessageInbox();
       threadStatus.textContent = "Keep passwords and personal details private.";
+      try {
+        await refreshMessageInbox();
+      } catch (refreshError) {
+        console.error("Could not refresh the inbox after sending a message:", refreshError);
+        threadStatus.textContent = getUserFacingError(refreshError, "Your message was sent, but the inbox could not refresh yet.");
+      }
     } catch (error) {
+      optimisticRow.remove();
       console.error("Could not send this Skillex message:", error);
       const errorMessage = String(error?.message || "");
       threadStatus.textContent = String(error?.code || "") === "42501" || /row-level security|permission denied/i.test(errorMessage)
@@ -5797,7 +8002,7 @@ function renderCommunityDashboard() {
   const communities = document.getElementById("dashboard-communities");
   if (communities) communities.innerHTML = `<p>Explore skill groups and start a discussion.</p><a class="btn btn-small" href="communities.html">Explore communities</a>`;
   const certificates = document.getElementById("dashboard-certificates");
-  if (certificates) { const complete = skillCatalog.filter((skill) => getSkillProgressPercent(skill.id) === 100); certificates.innerHTML = complete.length ? `<p>${complete.length} course certificate${complete.length > 1 ? "s" : ""} earned.</p><div class="badge-list">${complete.map((skill) => `<div class="badge-item">${escapeHTML(skill.title)} — Certified</div>`).join("")}</div>` : `<p>Complete a course to unlock a certificate and begin your mentor path.</p><a class="btn btn-small" href="browse.html">Continue learning</a>`; }
+  if (certificates) { const complete = skillCatalog.filter((skill) => getSkillProgressPercent(skill.id) === 100); certificates.innerHTML = complete.length ? `<p>${complete.length} course certificate${complete.length > 1 ? "s" : ""} earned.</p><div class="badge-list">${complete.map((skill) => `<div class="badge-item">${escapeHTML(skill.title)} - Certified</div>`).join("")}</div>` : `<p>Complete a course to unlock a certificate and begin your mentor path.</p><a class="btn btn-small" href="browse.html">Continue learning</a>`; }
 }
 
 function findSkillId(value) {
@@ -5805,6 +8010,53 @@ function findSkillId(value) {
   return skillCatalog.find((skill) =>
     skill.id.toLowerCase() === normalized || skill.title.toLowerCase() === normalized
   )?.id || "";
+}
+
+const publishedContentCacheLifetime = 10 * 60 * 1000;
+
+function readPublishedContentCache(key) {
+  try {
+    const cache = JSON.parse(localStorage.getItem(`skillex-public-content:${key}`) || "null");
+    return cache && typeof cache === "object" && Number.isFinite(cache.expiresAt)
+      ? cache
+      : null;
+  } catch (error) {
+    console.error("Could not read saved public Skillex content:", error);
+    return null;
+  }
+}
+
+function writePublishedContentCache(key, value) {
+  try {
+    localStorage.setItem(`skillex-public-content:${key}`, JSON.stringify({
+      value,
+      expiresAt: Date.now() + publishedContentCacheLifetime
+    }));
+  } catch (error) {
+    console.error("Could not cache public Skillex content:", error);
+  }
+}
+
+async function fetchPublishedResource(url, key, fallback) {
+  const cached = readPublishedContentCache(key);
+  if (cached && (cached.expiresAt > Date.now() || navigator.onLine === false)) {
+    return cached.value;
+  }
+  try {
+    const response = await fetch(url);
+    if (response.status === 404) {
+      writePublishedContentCache(key, fallback);
+      return fallback;
+    }
+    if (!response.ok) throw new Error(`Published Skillex content could not be loaded (${response.status}).`);
+    const value = await response.json();
+    writePublishedContentCache(key, value);
+    return value;
+  } catch (error) {
+    if (!cached) throw error;
+    console.warn(`Using saved public Skillex content for ${key}:`, error);
+    return cached.value;
+  }
 }
 
 async function loadPublishedContent() {
@@ -5818,6 +8070,7 @@ async function loadPublishedContent() {
   const endpoint = new URL("/.netlify/functions/public-content", window.location.origin);
   const pageParams = new URLSearchParams({ resource: "page", page: pageKey });
   const announcementParams = new URLSearchParams({ resource: "announcements" });
+  const settingsParams = new URLSearchParams({ resource: "settings" });
 
   const applyPage = (page) => {
     if (!page || getCurrentPageKey() !== pageKey) return;
@@ -5854,11 +8107,8 @@ async function loadPublishedContent() {
   const pageRequest = window.__SKILLEX_PUBLISHED_PAGE_CACHE?.pageKey === pageKey
     && window.__SKILLEX_PUBLISHED_PAGE_CACHE.expiresAt > Date.now()
     ? Promise.resolve(window.__SKILLEX_PUBLISHED_PAGE_CACHE.page)
-    : fetch(`${endpoint.href}?${pageParams}`).then(async (result) => {
-      if (result.status === 404) return null;
-      if (!result.ok) throw new Error(`Published page content could not be loaded (${result.status}).`);
-      const payload = await result.json();
-      const page = payload.page || null;
+    : fetchPublishedResource(`${endpoint.href}?${pageParams}`, `page:${pageKey}`, null).then((payload) => {
+      const page = payload?.page || null;
       window.__SKILLEX_PUBLISHED_PAGE_CACHE = {
         pageKey,
         page,
@@ -5869,23 +8119,42 @@ async function loadPublishedContent() {
 
   const announcementRequest = window.__SKILLEX_PUBLISHED_ANNOUNCEMENTS_CACHE?.expiresAt > Date.now()
     ? Promise.resolve(window.__SKILLEX_PUBLISHED_ANNOUNCEMENTS_CACHE.items)
-    : fetch(`${endpoint.href}?${announcementParams}`).then(async (result) => {
-      if (result.status === 404) return [];
-      if (!result.ok) throw new Error(`Published announcements could not be loaded (${result.status}).`);
-      const payload = await result.json();
-      const items = Array.isArray(payload.announcements) ? payload.announcements : [];
+    : fetchPublishedResource(`${endpoint.href}?${announcementParams}`, "announcements", { announcements: [] }).then((payload) => {
+      const items = Array.isArray(payload?.announcements) ? payload.announcements : [];
       window.__SKILLEX_PUBLISHED_ANNOUNCEMENTS_CACHE = {
         items,
         expiresAt: Date.now() + 60000
       };
       return items;
     });
+  const settingsRequest = window.__SKILLEX_PUBLIC_SETTINGS_CACHE?.expiresAt > Date.now()
+    ? Promise.resolve(window.__SKILLEX_PUBLIC_SETTINGS_CACHE.settings)
+    : fetchPublishedResource(`${endpoint.href}?${settingsParams}`, "settings", { settings: {} }).then((payload) => {
+      const settings = payload?.settings && typeof payload.settings === "object" ? payload.settings : {};
+      window.__SKILLEX_PUBLIC_SETTINGS_CACHE = {
+        settings,
+        expiresAt: Date.now() + 60000
+      };
+      return settings;
+    });
 
-  const [pageResult, announcementsResult] = await Promise.allSettled([pageRequest, announcementRequest]);
+  const [pageResult, announcementsResult, settingsResult] = await Promise.allSettled([pageRequest, announcementRequest, settingsRequest]);
   if (pageResult.status === "fulfilled") applyPage(pageResult.value);
   else console.error("Could not load published Skillex page content:", pageResult.reason);
   if (announcementsResult.status === "fulfilled") renderAnnouncements(announcementsResult.value);
   else console.error("Could not load Skillex announcements:", announcementsResult.reason);
+  if (settingsResult.status === "fulfilled") {
+    const settings = settingsResult.value;
+    window.__SKILLEX_FEATURED_SKILL_ID = typeof settings.featured_skill_id === "string"
+      ? settings.featured_skill_id
+      : "html-css";
+    window.__SKILLEX_EXPLORE_SKILLS_LABEL = typeof settings.explore_skills_label === "string"
+      ? settings.explore_skills_label
+      : "Explore skills";
+    if (getCurrentPageKey() === "index") renderHomePage(false);
+  } else {
+    console.error("Could not load published Skillex settings:", settingsResult.reason);
+  }
 }
 
 async function hydrateUserData(userId) {
@@ -5910,6 +8179,23 @@ async function hydrateUserData(userId) {
 
 function mergeLocalCoursePractice(content, localSkill) {
   const mergedContent = { ...content };
+  const curriculumBlueprints = typeof standardCurriculumBlueprints !== "undefined"
+    ? standardCurriculumBlueprints
+    : null;
+  if (curriculumBlueprints?.[localSkill.title]) {
+    mergedContent.level = localSkill.level;
+    mergedContent.time = localSkill.time;
+    mergedContent.description = localSkill.description;
+    mergedContent.intro = localSkill.intro;
+    mergedContent.outcome = localSkill.outcome;
+    mergedContent.roadmap = localSkill.roadmap;
+    mergedContent.objectives = localSkill.objectives;
+    mergedContent.modules = localSkill.modules;
+    mergedContent.lessons = localSkill.lessons;
+    mergedContent.curriculum = localSkill.curriculum;
+    mergedContent.lessonDetails = localSkill.lessonDetails;
+    return mergedContent;
+  }
   if (!Array.isArray(content.lessonDetails)) return mergedContent;
 
   const localLessons = new Map(
@@ -5930,9 +8216,21 @@ function mergeLocalCoursePractice(content, localSkill) {
 }
 
 async function hydrateCourseCatalog() {
-  const remoteSkills = await backend.loadCourses();
+  let remoteSkills = [];
+  try {
+    remoteSkills = await backend.loadCourses();
+  } catch (error) {
+    if (!skillCatalog.length) throw error;
+    console.error("Could not refresh course content; using the built-in course catalogue:", error);
+    showBackendStatus(navigator.onLine === false
+      ? "You're offline. The built-in course catalogue is available on this device."
+      : "Course updates are unavailable right now. Showing the built-in course catalogue.");
+  }
+  const deprecatedRemoteIds = new Set(["html", "css", "mathematics", "cybersecurity"]);
   const localSkills = new Map(skillCatalog.map((skill) => [skill.id, skill]));
-  const merged = remoteSkills.map((entry) => {
+  const visibleRemoteSkills = remoteSkills.filter((entry) => !deprecatedRemoteIds.has(entry.id));
+  const visibleRemoteIds = new Set(visibleRemoteSkills.map((entry) => entry.id));
+  const merged = visibleRemoteSkills.map((entry) => {
     const skill = localSkills.get(entry.id);
     if (!skill) {
       throw new Error(`The local course data is missing for "${entry.title}" (${entry.id}).`);
@@ -5946,6 +8244,12 @@ async function hydrateCourseCatalog() {
     });
     normalizeSkill(skill);
     return skill;
+  });
+  localSkills.forEach((skill, id) => {
+    if (!visibleRemoteIds.has(id) && !deprecatedRemoteIds.has(id)) {
+      normalizeSkill(skill);
+      merged.push(skill);
+    }
   });
   skillCatalog.splice(0, skillCatalog.length, ...merged);
 }
@@ -6026,21 +8330,27 @@ function renderHomePage(isLoading = false) {
   card.classList.toggle("has-member-board", Boolean(user?.id));
 
   if (!user?.id) {
-    const course = courses[0];
+    const featuredId = window.__SKILLEX_FEATURED_SKILL_ID;
+    const course = skillCatalog.find((skill) => skill.id === featuredId) || courses[0];
+    const exploreLabel = window.__SKILLEX_EXPLORE_SKILLS_LABEL || "Explore course";
     card.innerHTML = `
       <div class="hero-preview__public">
         <p>Featured course</p>
         <h2 id="exchange-board-title">${escapeHTML(course.title)}</h2>
         ${course.description ? `<p class="hero-preview__description">${escapeHTML(course.description)}</p>` : ""}
-        <a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">Explore course <span aria-hidden="true">→</span></a>
+        <a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">${escapeHTML(exploreLabel)} <span aria-hidden="true">→</span></a>
       </div>
-      <div class="hero-preview__exchange-gate">
-        <strong>Skill exchanges are available to members.</strong>
+      <section class="hero-preview__exchange-gate hero-preview__exchange-gate--guest" aria-label="Member access">
+        <div class="hero-preview__exchange-copy">
+          <span class="hero-preview__exchange-label">Member access</span>
+          <strong>Learn with people, not just lessons.</strong>
+          <p>Request an invitation to join skill exchanges, or log in if you already have access.</p>
+        </div>
         <div class="hero-preview__exchange-actions">
           <a href="signup.html">Request invitation</a>
           <a href="login.html">Log in</a>
         </div>
-      </div>`;
+      </section>`;
     return;
   }
 
@@ -6124,11 +8434,32 @@ async function renderHomeExchangePanel() {
         <a href="swap.html">Set exchange goals</a>`;
       return;
     }
-    panel.innerHTML = entries.slice(0, 3).map((entry) => {
-      const name = typeof entry.name === "string" ? entry.name : "";
-      const skill = skillCatalog.find((item) => item.id === entry.skill_id)?.title || entry.skillTitle || entry.skill_id || "";
-      return `<article class="home-match-row">${name ? `<strong>${escapeHTML(name)}</strong>` : ""}${skill ? `<span>${escapeHTML(skill)}</span>` : ""}</article>`;
-    }).join("");
+    const peers = new Map();
+    entries.forEach((entry) => {
+      if (!entry.user_id || entry.user_id === user.id) return;
+      let peer = peers.get(entry.user_id);
+      if (!peer) {
+        peer = {
+          name: typeof entry.name === "string" ? entry.name : "Skillex learner",
+          skills: []
+        };
+        peers.set(entry.user_id, peer);
+      }
+      const skill = skillCatalog.find((item) => item.id === entry.skill_id)?.title
+        || entry.custom_skill
+        || entry.skill_id
+        || "";
+      if (skill && !peer.skills.includes(skill)) peer.skills.push(skill);
+    });
+    const uniquePeers = [...peers.values()];
+    const memberCount = uniquePeers.length;
+    panel.innerHTML = `
+      <p class="home-board-count">${memberCount} member profile${memberCount === 1 ? "" : "s"} available</p>
+      ${uniquePeers.slice(0, 3).map((peer) => `
+        <article class="home-match-row">
+          <strong>${escapeHTML(peer.name)}</strong>
+          <span>${escapeHTML(peer.skills.join(", "))}</span>
+        </article>`).join("")}`;
   } catch (error) {
     console.error("Could not load home exchange information:", error);
     if (document.getElementById("home-exchange-board") !== panel) return;
@@ -6278,19 +8609,25 @@ async function initializeApp() {
       } catch (error) {
         reportBackendError(error, "connect to Skillex");
         if (pageAtStart === "complete-profile.html") showInvitationAccountStatus(null, error);
-        saveCurrentUser(null);
+        if (navigator.onLine !== false && !isNetworkFailure(error)) saveCurrentUser(null);
+        else userId = getCurrentUser()?.id || "";
         clearAuthCallbackUrl();
       }
       updateAuthLinks();
       if (!ensureProtectedAccess()) return;
       if (!userId && getCurrentUser()?.id) userId = getCurrentUser().id;
       if (userId && userDataPages.has(pageAtStart)) {
-        try {
-          await hydrateUserData(userId);
-        } catch (error) {
-          reportBackendError(error, "load Skillex learning data");
+        if (navigator.onLine === false) {
+          showOfflineLearningSaved();
+        } else {
+          try {
+            await hydrateUserData(userId);
+          } catch (error) {
+            reportBackendError(error, "load Skillex learning data");
+          }
         }
       }
+      await syncOfflineLearningChanges();
       initializeSwapNotifications(true);
       if (!isCurrentPage()) return;
       if (pageAtStart === "index.html") renderHomePage(false);
@@ -6340,7 +8677,7 @@ async function initializeApp() {
     }
   } catch (error) {
     reportBackendError(error, "connect to Skillex");
-    saveCurrentUser(null);
+    if (navigator.onLine !== false && !isNetworkFailure(error)) saveCurrentUser(null);
     clearAuthCallbackUrl();
   }
 
@@ -6348,11 +8685,14 @@ async function initializeApp() {
 
   const pendingLoads = [];
   if (coursePages.has(page)) pendingLoads.push(hydrateCourseCatalog());
-  if (userDataPages.has(page) && getCurrentUser()?.id) pendingLoads.push(hydrateUserData(getCurrentUser().id));
+  if (userDataPages.has(page) && getCurrentUser()?.id && navigator.onLine !== false) {
+    pendingLoads.push(hydrateUserData(getCurrentUser().id));
+  }
   const loadResults = await Promise.allSettled(pendingLoads);
   loadResults.forEach((result) => {
     if (result.status === "rejected") reportBackendError(result.reason, "load Skillex learning data");
   });
+  await syncOfflineLearningChanges();
   initializePage();
   return true;
 }

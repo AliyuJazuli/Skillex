@@ -121,34 +121,6 @@ async function listRequests(config) {
   return await supabaseRequest(config, `/rest/v1/access_requests?${query}`);
 }
 
-async function countRows(config, table, column, filters = {}) {
-  const query = new URLSearchParams({
-    select: column,
-    limit: "1",
-    ...filters
-  });
-  const result = await fetch(`${config.url}/rest/v1/${table}?${query}`, {
-    headers: {
-      apikey: config.serviceRoleKey,
-      Authorization: `Bearer ${config.serviceRoleKey}`,
-      Prefer: "count=exact",
-      Range: "0-0"
-    }
-  });
-  if (!result.ok) {
-    console.error(`Owner dashboard count failed for ${table}:`, result.status);
-    throw new Error("Dashboard statistics could not be loaded.");
-  }
-  await result.text();
-  const contentRange = result.headers.get("content-range") || "";
-  const match = contentRange.match(/\/(\d+)$/);
-  if (!match) {
-    console.error(`Supabase did not return an exact count for ${table}.`);
-    throw new Error("Dashboard statistics could not be loaded.");
-  }
-  return Number(match[1]);
-}
-
 async function listMembers(config, event) {
   const page = Math.max(1, Number.parseInt(event.queryStringParameters?.page || "1", 10) || 1);
   const perPage = 100;
@@ -175,6 +147,7 @@ async function listMembers(config, event) {
         name: profile?.display_name || metadataName || user.email?.split("@")[0] || "Skillex member",
         bio: profile?.bio || "",
         createdAt: user.created_at || null,
+        lastSignInAt: user.last_sign_in_at || null,
         emailConfirmed: Boolean(user.email_confirmed_at || user.confirmed_at),
         bannedUntil: user.banned_until || null
       };
@@ -240,6 +213,14 @@ async function getDashboardData(config, event) {
   if (resource === "members") return await listMembers(config, event);
   if (resource === "moderation") return await listModerationItems(config);
   if (resource === "message-reports") return await listMessageReports(config);
+  if (resource === "catalog") {
+    const skills = await supabaseRequest(config, "/rest/v1/skills?select=id,title,category,description,course_content&order=title.asc");
+    return { skills };
+  }
+  if (resource === "settings") {
+    const rows = await supabaseRequest(config, "/rest/v1/site_settings?select=key,value");
+    return { settings: Object.fromEntries(rows.map((row) => [row.key, row.value])) };
+  }
   if (resource === "pages") {
     const pages = await supabaseRequest(config, "/rest/v1/site_pages?select=page_key,title,content,draft_content,published_at,updated_at&order=page_key.asc");
     return { pages };
@@ -250,44 +231,24 @@ async function getDashboardData(config, event) {
   }
   if (resource !== "overview") return null;
 
-  const requestStatuses = ["pending", "approved", "invited", "completed", "declined"];
-  const postStatuses = ["published", "hidden", "removed"];
-  const [requestCounts, members, postCounts, sitePages, publishedPages, announcementCounts] = await Promise.all([
-    Promise.all(requestStatuses.map((status) =>
-      countRows(config, "access_requests", "id", { status: `eq.${status}` }))),
-    countRows(config, "profiles", "id"),
-    Promise.all(postStatuses.map((status) =>
-      countRows(config, "community_posts", "id", { status: `eq.${status}` }))),
-    countRows(config, "site_pages", "page_key"),
-    countRows(config, "site_pages", "page_key", { published_at: "not.is.null" }),
-    Promise.all(["draft", "published"].map((status) =>
-      countRows(config, "site_announcements", "id", { status: `eq.${status}` })))
-  ]);
-  const [pendingRequests, approvedRequests, invitedRequests, completedRequests, declinedRequests] = requestCounts;
-  const [publishedPosts, hiddenPosts, removedPosts] = postCounts;
-  const [draftAnnouncements, publishedAnnouncements] = announcementCounts;
-  const totalRequests = requestCounts.reduce((total, count) => total + count, 0);
-  const communityPosts = postCounts.reduce((total, count) => total + count, 0);
-  return {
-    metrics: {
-      totalRequests,
-      pendingRequests,
-      approvedRequests,
-      invitedRequests,
-      completedRequests,
-      declinedRequests,
-      members,
-      communityPosts,
-      publishedPosts,
-      hiddenPosts,
-      removedPosts,
-      sitePages,
-      publishedPages,
-      announcements: draftAnnouncements + publishedAnnouncements,
-      draftAnnouncements,
-      publishedAnnouncements
-    }
-  };
+  const metrics = await supabaseRequest(config, "/rest/v1/rpc/admin_dashboard_metrics", {
+    method: "POST",
+    body: JSON.stringify({ p_owner_email: config.adminEmail })
+  });
+  const requiredMetrics = [
+    "totalRequests", "pendingRequests", "approvedRequests", "invitedRequests", "completedRequests",
+    "declinedRequests", "members", "activeMembers", "pendingMembers", "suspendedMembers",
+    "communityPosts", "publishedPosts", "hiddenPosts", "removedPosts", "sitePages", "publishedPages",
+    "announcements", "draftAnnouncements", "publishedAnnouncements", "messageReports",
+    "newMessageReports", "inReviewMessageReports", "resolvedMessageReports", "dismissedMessageReports",
+    "exchanges", "requestedExchanges", "acceptedExchanges", "declinedExchanges", "cancelledExchanges",
+    "completedExchanges", "messages", "learningProgress", "savedSkills", "savedLessons", "catalogSkills"
+  ];
+  if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)
+    || requiredMetrics.some((key) => !Number.isSafeInteger(metrics[key]) || metrics[key] < 0)) {
+    throw new Error("Dashboard statistics returned an invalid response.");
+  }
+  return { metrics };
 }
 
 async function updateRequestStatus(config, requestId, allowedStatuses, nextStatus) {
@@ -496,6 +457,54 @@ async function handlePost(event, config, adminUser) {
     if (!isUuid(body.id)) return response(400, { error: "Choose a valid announcement." });
     await supabaseRequest(config, `/rest/v1/site_announcements?id=eq.${encodeURIComponent(body.id)}`, { method: "DELETE" });
     return response(200, { deleted: true });
+  }
+  if (body.action === "save-settings") {
+    if (typeof body.featuredSkillId !== "string" || !/^[a-z0-9-]{1,80}$/.test(body.featuredSkillId)
+      || typeof body.exploreSkillsLabel !== "string"
+      || !body.exploreSkillsLabel.trim()
+      || body.exploreSkillsLabel.trim().length > 40) {
+      return response(400, { error: "Choose a valid featured skill and Explore Skills label." });
+    }
+    for (const [key, value] of [
+      ["featured_skill_id", body.featuredSkillId],
+      ["explore_skills_label", body.exploreSkillsLabel.trim()]
+    ]) {
+      await supabaseRequest(config, "/rest/v1/site_settings?on_conflict=key", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+        body: JSON.stringify({ key, value })
+      });
+    }
+    return response(200, { featuredSkillId: body.featuredSkillId, exploreSkillsLabel: body.exploreSkillsLabel.trim() });
+  }
+  if (body.action === "save-skill") {
+    if (typeof body.id !== "string" || !/^[a-z0-9-]{1,80}$/.test(body.id)
+      || typeof body.title !== "string" || !body.title.trim() || body.title.length > 120
+      || typeof body.category !== "string" || !body.category.trim() || body.category.length > 60
+      || typeof body.description !== "string" || body.description.length > 500
+      || typeof body.courseContent !== "object" || Array.isArray(body.courseContent)
+      || Object.keys(body.courseContent).length > 500) {
+      return response(400, { error: "Enter valid skill details and course content." });
+    }
+    const [skill] = await supabaseRequest(config, `/rest/v1/skills?on_conflict=id`, {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+      body: JSON.stringify({
+        id: body.id,
+        title: body.title.trim(),
+        category: body.category.trim(),
+        description: body.description.trim(),
+        course_content: body.courseContent
+      })
+    });
+    return response(200, skill);
+  }
+  if (body.action === "delete-skill") {
+    if (typeof body.id !== "string" || !/^[a-z0-9-]{1,80}$/.test(body.id)) {
+      return response(400, { error: "Choose a valid skill to delete." });
+    }
+    await supabaseRequest(config, `/rest/v1/skills?id=eq.${encodeURIComponent(body.id)}`, { method: "DELETE" });
+    return response(200, { deleted: true, id: body.id });
   }
   return response(400, { error: "That dashboard action is not supported." });
 }

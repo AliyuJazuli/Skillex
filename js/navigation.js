@@ -114,31 +114,18 @@
   }
 
   function positionCurrentActiveIndicator(quickNav) {
-    const moreButton = quickNav.querySelector(".quick-nav__more");
-    const menu = quickNav.querySelector(".quick-nav__menu");
-    const currentPageInMenu = [...menu.querySelectorAll(".quick-nav__link[aria-current='page']")]
-      .find((link) => link.dataset.primaryDuplicate !== "true" && link.dataset.menuAuthHidden !== "true");
-    const activeLink = [...quickNav.querySelectorAll(".quick-nav__links:not(.quick-nav__menu) .quick-nav__link[aria-current='page']")]
-      .find((link) => window.getComputedStyle(link).display !== "none");
     const linksViewport = quickNav.querySelector(".quick-nav__links:not(.quick-nav__menu)");
-
-    if (activeLink && linksViewport) {
-      const viewportRect = linksViewport.getBoundingClientRect();
-      const linkRect = activeLink.getBoundingClientRect();
-      linksViewport.scrollLeft = Math.max(
-        0,
-        linksViewport.scrollLeft + linkRect.left - viewportRect.left
-          - (linksViewport.clientWidth - activeLink.offsetWidth) / 2
-      );
+    if (!linksViewport) return;
+    const activeLink = [...linksViewport.querySelectorAll(".quick-nav__link[aria-current='page']")]
+      .find((link) => window.getComputedStyle(link).display !== "none");
+    if (activeLink) {
       positionActiveIndicator(linksViewport, activeLink);
-    } else if (currentPageInMenu && linksViewport
-      && window.getComputedStyle(moreButton).display !== "none") {
-      positionActiveIndicator(linksViewport, moreButton);
-    } else if (linksViewport) {
-      linksViewport.style.setProperty("--active-width", "0px");
-      linksViewport.classList.remove("has-active-indicator");
-      delete linksViewport.dataset.indicatorReady;
+      return;
     }
+    linksViewport.classList.remove("has-active-indicator");
+    delete linksViewport.dataset.indicatorReady;
+    linksViewport.style.setProperty("--active-width", "0px");
+    linksViewport.style.setProperty("--active-height", "0px");
   }
 
   function getPageMain() {

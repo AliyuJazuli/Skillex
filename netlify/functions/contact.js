@@ -26,7 +26,7 @@ exports.handler = async (event) => {
   const email = typeof body.email === "string" ? body.email.trim() : "";
   const message = typeof body.message === "string" ? body.message.trim() : "";
   const senderEmail = process.env.GMAIL_SENDER_EMAIL?.trim();
-  const recipientEmail = process.env.CONTACT_RECIPIENT_EMAIL?.trim();
+  const recipientEmail = process.env.CONTACT_RECIPIENT_EMAIL?.trim() || "aliyujaxuli@gmail.com";
   if (!name || name.length > 80 || !isEmail(email) || !message || message.length > 2000
     || body.company || body.botField) {
     return response(400, { error: "Complete the required fields with valid details before sending." });

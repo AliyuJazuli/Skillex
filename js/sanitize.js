@@ -1,5 +1,5 @@
 /**
- * Minimal HTML sanitizer — strips dangerous tags/attributes before any
+ * Minimal HTML sanitizer - strips dangerous tags/attributes before any
  * user-controlled string is written to the DOM via innerHTML.
  * Used everywhere instead of raw innerHTML assignment with untrusted data.
  */
@@ -21,7 +21,7 @@ const ALLOWED_ATTRS = new Set([
 ]);
 
 /**
- * Sanitize an HTML string — returns a safe string.
+ * Sanitize an HTML string - returns a safe string.
  * @param {string} dirty
  * @returns {string}
  */

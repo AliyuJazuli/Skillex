@@ -22,7 +22,9 @@
     messageReports: [],
     announcements: [],
     pages: [],
-    pageFields: []
+    pageFields: [],
+    catalog: [],
+    settings: {}
   };
   let workspaceGeneration = 0;
   const byId = (id) => document.getElementById(id);
@@ -96,6 +98,8 @@
     state.announcements = [];
     state.pages = [];
     state.pageFields = [];
+    state.catalog = [];
+    state.settings = {};
 
     [
       "admin-metrics",
@@ -108,7 +112,8 @@
       "admin-message-reports",
       "admin-announcements",
       "admin-pages",
-      "admin-page-fields"
+      "admin-page-fields",
+      "admin-catalog"
     ].forEach((id) => byId(id)?.replaceChildren());
     byId("admin-announcement-form")?.reset();
     byId("admin-page-form")?.reset();
@@ -221,7 +226,7 @@
       {
         label: "Members",
         value: values.members,
-        detail: "Registered learner accounts",
+        detail: `${values.activeMembers.toLocaleString()} active in 30 days · ${values.pendingMembers.toLocaleString()} pending · ${values.suspendedMembers.toLocaleString()} suspended`,
         tone: "members"
       },
       {
@@ -234,6 +239,30 @@
         label: "Live site pages",
         value: `${values.publishedPages} / ${values.sitePages}`,
         detail: `${values.publishedAnnouncements} published announcements`,
+        tone: "content"
+      },
+      {
+        label: "Skill exchanges",
+        value: values.exchanges,
+        detail: `${values.acceptedExchanges.toLocaleString()} accepted · ${values.requestedExchanges.toLocaleString()} requested`,
+        tone: "community"
+      },
+      {
+        label: "Message reports",
+        value: values.messageReports,
+        detail: `${values.newMessageReports.toLocaleString()} new · ${values.inReviewMessageReports.toLocaleString()} in review`,
+        tone: "requests"
+      },
+      {
+        label: "Learning activity",
+        value: values.learningProgress,
+        detail: `${values.savedSkills.toLocaleString()} saved skills · ${values.savedLessons.toLocaleString()} saved lessons`,
+        tone: "members"
+      },
+      {
+        label: "Messages",
+        value: values.messages,
+        detail: `${values.catalogSkills.toLocaleString()} catalog skills`,
         tone: "content"
       }
     ];
@@ -403,6 +432,11 @@
       if (member.bio) card.append(element("p", "admin-record__body", member.bio));
       const joined = member.createdAt ? new Date(member.createdAt).toLocaleDateString() : "Date unavailable";
       card.append(element("p", "admin-record__meta", `Created ${joined}`));
+      if (member.lastSignInAt) {
+        const lastSeen = new Date(member.lastSignInAt);
+        card.append(element("p", "admin-record__meta",
+          `Last sign-in ${Number.isFinite(lastSeen.getTime()) ? lastSeen.toLocaleString() : "Date unavailable"}`));
+      }
       card.append(actionButton("set-member-access", member.id, member.bannedUntil ? "Restore access" : "Suspend member"));
       return card;
     }) : [element("p", "admin-empty-state", search ? "No members match that search." : "No members found.")]));
@@ -591,6 +625,52 @@
     container.replaceChildren(...sections);
   }
 
+  function renderCatalogSettings(result) {
+    state.settings = result?.settings || {};
+    const featured = byId("admin-featured-skill");
+    const label = byId("admin-home-settings-form")?.elements.namedItem("exploreSkillsLabel");
+    if (featured) featured.value = typeof state.settings.featured_skill_id === "string"
+      ? state.settings.featured_skill_id
+      : "";
+    if (label) label.value = typeof state.settings.explore_skills_label === "string"
+      ? state.settings.explore_skills_label
+      : "Explore skills";
+  }
+
+  function renderCatalog(result) {
+    state.catalog = Array.isArray(result?.skills) ? result.skills : [];
+    const container = byId("admin-catalog");
+    const featured = byId("admin-featured-skill");
+    if (featured) {
+      featured.replaceChildren(...[
+        element("option", "", "Choose a course"),
+        ...state.catalog.map((skill) => {
+          const option = element("option", "", skill.title);
+          option.value = skill.id;
+          return option;
+        })
+      ]);
+      if (typeof state.settings.featured_skill_id === "string") {
+        featured.value = state.settings.featured_skill_id;
+      }
+    }
+    if (!container) return;
+    container.replaceChildren(...(state.catalog.length ? state.catalog.map((skill) => {
+      const card = element("article", "admin-record");
+      card.append(element("h3", "", skill.title));
+      card.append(element("p", "admin-record__meta", `${skill.category} · ${skill.id}`));
+      card.append(element("p", "admin-record__body", skill.description || "No description"));
+      const actions = element("div", "admin-actions");
+      const edit = element("button", "btn btn-secondary btn-small", "Edit content");
+      edit.type = "button";
+      edit.dataset.catalogEdit = skill.id;
+      const remove = actionButton("delete-skill", skill.id, "Delete skill", "btn-danger");
+      actions.append(edit, remove);
+      card.append(actions);
+      return card;
+    }) : [element("p", "admin-empty-state", "No skills have been added.")]));
+  }
+
   function collectPageContent() {
     return Object.fromEntries([...byId("admin-page-fields").querySelectorAll("[data-cms-field]")]
       .map((field) => [field.dataset.cmsField, field.value]));
@@ -634,6 +714,8 @@
       loadResource("moderation", (result) => { state.moderationPosts = result.posts; renderModeration(); }, byId("admin-moderation"), generation),
       loadResource("message-reports", (result) => { state.messageReports = result.reports; renderMessageReports(); }, byId("admin-message-reports"), generation),
       loadResource("announcements", (result) => { state.announcements = result.announcements; renderAnnouncements(); }, byId("admin-announcements"), generation),
+      loadResource("catalog", (result) => renderCatalog(result), byId("admin-catalog"), generation),
+      loadResource("settings", (result) => renderCatalogSettings(result), byId("admin-catalog"), generation),
       loadResource("pages", (result) => { state.pages = result.pages; renderPages(); }, byId("admin-pages"), generation)
     ]);
     if (!isCurrent()) return;
@@ -651,6 +733,13 @@
     try {
       await request(null, "POST", body);
       setText(byId("admin-global-status"), successMessage);
+      if (body.action === "save-skill" || body.action === "delete-skill") {
+        await loadResource("catalog", (result) => renderCatalog(result), byId("admin-catalog"), workspaceGeneration);
+        await loadResource("settings", (result) => renderCatalogSettings(result), byId("admin-catalog"), workspaceGeneration);
+      }
+      if (body.action === "save-settings") {
+        await loadResource("settings", (result) => renderCatalogSettings(result), byId("admin-catalog"), workspaceGeneration);
+      }
       await loadWorkspace();
       setText(byId("admin-global-status"), successMessage);
       return true;
@@ -676,6 +765,19 @@
     event.preventDefault();
     const form = event.currentTarget;
     const submit = form.querySelector('button[type="submit"]');
+    const emailInput = form.elements.namedItem("email");
+    const passwordInput = form.elements.namedItem("password");
+    form.querySelectorAll("input").forEach((input) => input.removeAttribute("aria-invalid"));
+    if (!form.checkValidity()) {
+      const invalid = [...form.querySelectorAll("input")].filter((input) => !input.validity.valid);
+      invalid.forEach((input) => input.setAttribute("aria-invalid", "true"));
+      form.classList.remove("is-invalid");
+      void form.offsetWidth;
+      form.classList.add("is-invalid");
+      setText(byId("admin-auth-status"), "Enter the highlighted email and password details.");
+      invalid[0]?.focus();
+      return;
+    }
     submit.disabled = true;
     setText(byId("admin-auth-status"), "Signing in…");
     try {
@@ -689,7 +791,20 @@
       state.session = result.data.session;
       await loadWorkspace();
     } catch (error) {
-      setText(byId("admin-auth-status"), error.message || "Sign in failed.");
+      const rawMessage = error.message || "";
+      if (/invalid login credentials|invalid email or password/i.test(rawMessage)) {
+        emailInput.setAttribute("aria-invalid", "true");
+        passwordInput.setAttribute("aria-invalid", "true");
+        form.classList.remove("is-invalid");
+        void form.offsetWidth;
+        form.classList.add("is-invalid");
+        const status = byId("admin-auth-status");
+        status.className = "form-status is-error";
+        setText(status, "The email or password is incorrect. Check the highlighted fields.");
+        passwordInput.focus();
+      } else {
+        setText(byId("admin-auth-status"), rawMessage || "Sign in could not be completed. Try again.");
+      }
     } finally {
       submit.disabled = false;
     }
@@ -734,6 +849,7 @@
         const action = button.dataset.adminAction;
         const id = button.dataset.recordId;
         if (action === "delete-announcement" && !window.confirm("Delete this announcement?")) return;
+        if (action === "delete-skill" && !window.confirm("Delete this skill from the catalogue?")) return;
         const actionBody = {
           "approve-request": { action: "approve-request", requestId: id },
           "decline-request": { action: "decline-request", requestId: id },
@@ -750,11 +866,29 @@
           "resolve-message-report": { action: "update-message-report", reportId: id, status: "resolved" },
           "dismiss-message-report": { action: "update-message-report", reportId: id, status: "dismissed" },
           "reopen-message-report": { action: "update-message-report", reportId: id, status: "new" },
-          "delete-announcement": { action: "delete-announcement", id }
+          "delete-announcement": { action: "delete-announcement", id },
+          "delete-skill": { action: "delete-skill", id }
         }[action];
         if (actionBody) await runAction(button, actionBody, "Changes saved.");
         return;
       }
+
+        const editCatalog = event.target.closest("[data-catalog-edit]");
+        if (editCatalog) {
+          const skill = state.catalog.find((item) => item.id === editCatalog.dataset.catalogEdit);
+          if (!skill) return;
+          const form = byId("admin-skill-form");
+          form.elements.namedItem("id").value = skill.id;
+          form.elements.namedItem("skillId").value = skill.id;
+          form.elements.namedItem("skillId").readOnly = true;
+          form.elements.namedItem("title").value = skill.title;
+          form.elements.namedItem("category").value = skill.category;
+          form.elements.namedItem("description").value = skill.description || "";
+          form.elements.namedItem("courseContent").value = JSON.stringify(skill.course_content || {}, null, 2);
+          activateTab("catalog");
+          form.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
 
       const editAnnouncement = event.target.closest("[data-announcement-edit]");
       if (editAnnouncement) {
@@ -776,6 +910,53 @@
         activateTab("pages");
       }
     });
+    byId("admin-home-settings-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      const button = event.currentTarget.querySelector('button[type="submit"]');
+      const saved = await runAction(button, {
+        action: "save-settings",
+        featuredSkillId: values.get("featuredSkillId"),
+        exploreSkillsLabel: values.get("exploreSkillsLabel")
+      }, "Homepage settings saved.");
+      setText(byId("admin-home-settings-status"), saved ? "Homepage settings saved." : byId("admin-global-status").textContent);
+    });
+
+    byId("admin-skill-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const values = new FormData(form);
+      let courseContent;
+      try {
+        courseContent = JSON.parse(values.get("courseContent"));
+      } catch {
+        setText(byId("admin-skill-status"), "Course JSON is not valid.");
+        return;
+      }
+      const button = form.querySelector('button[type="submit"]');
+      const saved = await runAction(button, {
+        action: "save-skill",
+        id: values.get("skillId"),
+        title: values.get("title"),
+        category: values.get("category"),
+        description: values.get("description"),
+        courseContent
+      }, "Skill saved.");
+      if (saved) {
+        setText(byId("admin-skill-status"), "Skill saved.");
+        form.reset();
+        form.elements.namedItem("skillId").readOnly = false;
+      } else {
+        setText(byId("admin-skill-status"), byId("admin-global-status").textContent);
+      }
+    });
+    byId("admin-skill-reset").addEventListener("click", () => {
+      const form = byId("admin-skill-form");
+      form.reset();
+      form.elements.namedItem("skillId").readOnly = false;
+      setText(byId("admin-skill-status"), "");
+    });
+
     byId("admin-announcement-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.currentTarget;

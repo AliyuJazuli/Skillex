@@ -138,6 +138,110 @@ test("course units preserve every authored lesson while grouping it into five un
   assert.ok(units.every((unit) => unit.lessons.length > 0));
 });
 
+test("final video editing track has complete five-stage lesson depth", () => {
+  const blueprintSource = appSource.match(/const videoEditingLessonBlueprint = (\[[\s\S]*?\n\];)/)?.[1];
+  assert.ok(blueprintSource, "Video Editing lesson blueprint should exist");
+  const context = {};
+  vm.runInNewContext(`const videoEditingLessonBlueprint = ${blueprintSource}; this.lessons = videoEditingLessonBlueprint;`, context);
+  assert.ok(context.lessons.length >= 5 && context.lessons.length <= 8);
+  for (const lesson of context.lessons) {
+    assert.ok(lesson.examples?.length >= 2);
+    assert.ok(lesson.practice?.length > 80);
+    assert.ok(lesson.steps?.length >= 4);
+    assert.ok(lesson.checks?.length >= 3);
+    assert.ok(lesson.finish?.length >= 3);
+  }
+});
+
+test("batch 5 communication, programming, and design tracks have complete five-stage lesson depth", () => {
+  const blueprintSource = appSource.match(/const batchFiveLessonBlueprint = (\{[\s\S]*?\n\};)/)?.[1];
+  assert.ok(blueprintSource, "batch 5 lesson blueprint should exist");
+  const context = {};
+  vm.runInNewContext(`const batchFiveLessonBlueprint = ${blueprintSource}; this.blueprints = batchFiveLessonBlueprint;`, context);
+  for (const title of ["Public Speaking", "Python", "UI/UX Design"]) {
+    const lessons = context.blueprints[title];
+    assert.ok(lessons.length >= 5 && lessons.length <= 8, `${title} should have 5-8 lessons`);
+    for (const lesson of lessons) {
+      assert.ok(lesson.focus, `${title}/${lesson.title} should explain the lesson focus`);
+      assert.ok(lesson.examples?.length >= 2, `${title}/${lesson.title} should include worked examples`);
+      assert.ok(lesson.practice?.length > 80, `${title}/${lesson.title} should include a concrete practice task`);
+      assert.ok(lesson.steps?.length >= 4, `${title}/${lesson.title} should include practice steps`);
+      assert.ok(lesson.checks?.length >= 3, `${title}/${lesson.title} should include 3 check questions`);
+      assert.ok(lesson.finish?.length >= 3, `${title}/${lesson.title} should include finish takeaways`);
+    }
+  }
+});
+
+test("batch 4 trending and visual tracks have complete five-stage lesson depth", () => {
+  const blueprintSource = appSource.match(/const standardCurriculumBlueprints = (\{[\s\S]*?\n\};)/)?.[1];
+  assert.ok(blueprintSource, "standard curriculum blueprints should exist");
+  const context = {};
+  vm.runInNewContext(`const standardCurriculumBlueprints = ${blueprintSource}; this.blueprints = standardCurriculumBlueprints;`, context);
+  for (const title of ["Mobile App Development", "Photography"]) {
+    const lessons = context.blueprints[title].lessons;
+    assert.ok(lessons.length >= 5 && lessons.length <= 8, `${title} should have 5-8 lessons`);
+    for (const lesson of lessons) {
+      assert.ok(lesson.focus, `${title}/${lesson.title} should explain the lesson focus`);
+      assert.ok(lesson.examples?.length >= 2, `${title}/${lesson.title} should include worked examples`);
+      assert.ok(lesson.practice?.length > 80, `${title}/${lesson.title} should include a concrete practice task`);
+      assert.ok(lesson.steps?.length >= 4, `${title}/${lesson.title} should include practice steps`);
+      assert.ok(lesson.checks?.length >= 3, `${title}/${lesson.title} should include 3 check questions`);
+      assert.ok(lesson.finish?.length >= 3, `${title}/${lesson.title} should include finish takeaways`);
+    }
+  }
+  const socialSource = appSource.match(/const socialClippingLessonBlueprint = (\[[\s\S]*?\n\];)/)?.[1];
+  assert.ok(socialSource, "Social Media Video Clipping should have a dedicated blueprint");
+  const socialContext = {};
+  vm.runInNewContext(`const socialClippingLessonBlueprint = ${socialSource}; this.lessons = socialClippingLessonBlueprint;`, socialContext);
+  assert.ok(socialContext.lessons.length >= 5 && socialContext.lessons.length <= 8);
+  for (const lesson of socialContext.lessons) {
+    assert.ok(lesson.practice?.length > 80);
+    assert.ok(lesson.steps?.length >= 4);
+    assert.ok(lesson.checks?.length >= 3);
+    assert.ok(lesson.finish?.length >= 3);
+  }
+});
+
+test("batch 3 coding tracks have complete five-stage lesson depth", () => {
+  const blueprintSource = appSource.match(/const standardCurriculumBlueprints = (\{[\s\S]*?\n\};)/)?.[1];
+  assert.ok(blueprintSource, "standard curriculum blueprints should exist");
+
+  const context = {};
+  vm.runInNewContext(`const standardCurriculumBlueprints = ${blueprintSource}; this.blueprints = standardCurriculumBlueprints;`, context);
+  for (const title of ["HTML & CSS", "JavaScript", "Kotlin"]) {
+    const lessons = context.blueprints[title].lessons;
+    assert.ok(lessons.length >= 5 && lessons.length <= 8, `${title} should have 5-8 lessons`);
+    for (const lesson of lessons) {
+      assert.ok(lesson.focus, `${title}/${lesson.title} should explain the lesson focus`);
+      assert.ok(lesson.examples?.length >= 2, `${title}/${lesson.title} should include worked examples`);
+      assert.ok(lesson.practice?.length > 80, `${title}/${lesson.title} should include a concrete practice task`);
+      assert.ok(lesson.steps?.length >= 4, `${title}/${lesson.title} should include practice steps`);
+      assert.ok(lesson.checks?.length >= 3, `${title}/${lesson.title} should include 3 check questions`);
+      assert.ok(lesson.finish?.length >= 3, `${title}/${lesson.title} should include finish takeaways`);
+    }
+  }
+});
+
+test("batch 2 curriculum tracks have complete five-stage lesson depth", () => {
+  const blueprintSource = appSource.match(/const standardCurriculumBlueprints = (\{[\s\S]*?\n\};)/)?.[1];
+  assert.ok(blueprintSource, "standard curriculum blueprints should exist");
+
+  const context = {};
+  vm.runInNewContext(`const standardCurriculumBlueprints = ${blueprintSource}; this.blueprints = standardCurriculumBlueprints;`, context);
+  for (const title of ["Communication Skills", "Entrepreneurship", "Graphic Design"]) {
+    const lessons = context.blueprints[title].lessons;
+    assert.ok(lessons.length >= 5 && lessons.length <= 8, `${title} should have 5-8 lessons`);
+    for (const lesson of lessons) {
+      assert.ok(lesson.focus, `${title}/${lesson.title} should explain the lesson focus`);
+      assert.ok(lesson.examples?.length >= 2, `${title}/${lesson.title} should include worked examples`);
+      assert.ok(lesson.practice?.length > 80, `${title}/${lesson.title} should include a concrete practice task`);
+      assert.ok(lesson.steps?.length >= 4, `${title}/${lesson.title} should include practice steps`);
+      assert.ok(lesson.checks?.length >= 3, `${title}/${lesson.title} should include 3 check questions`);
+      assert.ok(lesson.finish?.length >= 3, `${title}/${lesson.title} should include finish takeaways`);
+    }
+  }
+});
+
 test("every catalog skill has lesson-specific tool-based practice and a concrete mini project", () => {
   const guidesSource = appSource.match(/const skillTeachingGuides = \{[\s\S]*?\n\};/)?.[0];
   const activitiesSource = appSource.match(/const coursePracticeActivities = \{[\s\S]*?\n\};/)?.[0];
@@ -157,14 +261,14 @@ test("every catalog skill has lesson-specific tool-based practice and a concrete
 
   const expectedSkills = [
     "HTML & CSS", "JavaScript", "Python", "AI Automation", "AI Prompt Engineering",
-    "UI/UX Design", "Graphic Design", "Photography", "Mathematics", "Public Speaking",
-    "Video Editing", "HTML", "CSS", "Kotlin", "Mobile App Development",
+    "UI/UX Design", "Graphic Design", "Photography", "Social Media Video Clipping", "Public Speaking",
+    "Video Editing", "Business Strategies", "Self Improvement", "Kotlin", "Mobile App Development",
     "Entrepreneurship", "Communication Skills"
   ].sort();
   assert.deepEqual(Object.keys(context.skillTeachingGuides).sort(), expectedSkills);
 
   const expectedGeneratedCourses = [
-    "Mathematics", "Public Speaking", "Video Editing", "HTML", "CSS", "Kotlin",
+    "Social Media Video Clipping", "Public Speaking", "Video Editing", "Business Strategies", "Self Improvement", "Kotlin",
     "Mobile App Development", "Entrepreneurship", "Communication Skills"
   ].sort();
   assert.deepEqual(Object.keys(context.coursePracticeActivities).sort(), expectedGeneratedCourses);
@@ -315,10 +419,12 @@ test("browse actions reflect progress and recommendations omit started and saved
 });
 
 test("duplicate username errors give actionable feedback", () => {
+  const networkSource = appSource.match(/function isNetworkFailure\(error\) \{[\s\S]*?\n\}/)?.[0];
   const errorSource = appSource.match(/function getUserFacingError\(error, fallback\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(networkSource);
   assert.ok(errorSource);
   const context = { navigator: { onLine: true }, TypeError };
-  vm.runInNewContext(`${errorSource}\nthis.getUserFacingError = getUserFacingError;`, context);
+  vm.runInNewContext(`${networkSource}\n${errorSource}\nthis.getUserFacingError = getUserFacingError;`, context);
 
   assert.equal(
     context.getUserFacingError({

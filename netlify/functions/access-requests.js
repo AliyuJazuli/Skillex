@@ -243,7 +243,10 @@ exports.handler = async (event) => {
         return response(202, { sent: true, delivery: "email" });
       } catch (emailError) {
         console.error("Access request email fallback failed:", emailError);
-        return response(503, { error: "We couldn't save or email your access request. Please try again later." });
+        return response(503, {
+          code: "ACCESS_REQUEST_DELIVERY_UNAVAILABLE",
+          error: "We couldn't save or email your access request. Please try again later."
+        });
       }
     }
   } catch (error) {
