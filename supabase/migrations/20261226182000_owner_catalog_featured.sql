@@ -23,7 +23,7 @@ using (key in ('featured_skill_id', 'explore_skills_label'));
 
 insert into public.site_settings (key, value) values
   ('featured_skill_id', '"html-css"'::jsonb),
-  ('explore_skills_label', '"Explore skills"'::jsonb)
+  ('explore_skills_label', '"Explore course"'::jsonb)
 on conflict (key) do nothing;
 
 delete from public.skills where id = 'cybersecurity';

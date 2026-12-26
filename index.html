@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Skillex | Learn practical skills and exchange knowledge</title>
-    <meta name="description" content="Learn practical skills with guided courses, track your progress, and message peers after an exchange is accepted on Skillex." />
+    <meta name="description" content="Swap skills one-to-one with peers or take bite-sized courses on Skillex. No money required, just share what you know." />
     <meta name="author" content="Aliyu Muhammad Jazuli" />
     <meta name="creator" content="Aliyu Muhammad Jazuli" />
     <meta name="publisher" content="HYDEV" />
@@ -19,7 +19,7 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Skillex" />
     <meta property="og:title" content="Skillex | Learn practical skills and exchange knowledge" />
-    <meta property="og:description" content="Learn practical skills with guided courses, track your progress, and message peers after an exchange is accepted on Skillex." />
+    <meta property="og:description" content="Swap skills one-to-one with peers or take bite-sized courses on Skillex. No money required, just share what you know." />
     <meta property="og:image" content="https://skillex-hydev.netlify.app/assets/skillex-social.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
@@ -27,7 +27,7 @@
     <meta property="og:image:alt" content="Skillex - where people exchange skills, share knowledge, and grow together." />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Skillex | Learn practical skills and exchange knowledge" />
-    <meta name="twitter:description" content="Learn practical skills with guided courses, track your progress, and message peers after an exchange is accepted on Skillex." />
+    <meta name="twitter:description" content="Swap skills one-to-one with peers or take bite-sized courses on Skillex. No money required, just share what you know." />
     <meta name="twitter:image" content="https://skillex-hydev.netlify.app/assets/skillex-social.png" />
     <meta name="twitter:image:alt" content="Skillex - where people exchange skills, share knowledge, and grow together." />
     <meta property="og:url" content="https://skillex-hydev.netlify.app" />
@@ -89,7 +89,7 @@
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Newsreader:opsz,wght@6..72,400;500;600;700&display=swap" rel="stylesheet" />
     <script src="js/theme-init.js"></script>
     <style>
       body[data-page-loading="true"] > :not(.page-skeleton) { visibility: hidden !important; }
@@ -138,16 +138,22 @@
       <section class="hero">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <h1 data-cms-key="hero-title" data-cms-label="Hero heading">Learn beautifully. <em>Trade what you know.</em></h1>
-            <p class="hero-text" data-cms-key="hero-description" data-cms-label="Hero description">
-              Explore thoughtful courses, grow your skills, and share what you know.
+            <h1 data-cms-key="home-editorial-title" data-cms-label="Hero heading">Trade skills, not cash. <em>Learn from real people.</em></h1>
+            <p class="hero-text" data-cms-key="home-editorial-description" data-cms-label="Hero description">
+              Join a peer-to-peer learning community where teaching what you know unlocks live 1-on-1 sessions and structured skill tracks.
             </p>
+            <div class="hero-actions" aria-label="Get started">
+              <a class="hero-cta-primary" href="signup.html" data-auth="guest-only">Request an invite</a>
+            </div>
             <form class="hero-search" action="browse.html" method="get" role="search">
               <label class="visually-hidden" for="home-skill-search">Search skills</label>
-              <input id="home-skill-search" type="search" name="q" placeholder="Search skills" autocomplete="off" enterkeyhint="search" />
-              <button class="btn" type="submit">Explore skills</button>
+              <input id="home-skill-search" type="search" name="q" placeholder="Search skills..." autocomplete="off" enterkeyhint="search" />
+              <button class="hero-search__submit" type="submit" aria-label="Search skills">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
+              </button>
             </form>
             <p class="hero-popular" id="home-popular" role="status" aria-live="polite">Loading popular skills…</p>
+            <p class="home-proof">Start with one skill you can teach and one you want to learn.</p>
           </div>
 
           <section class="hero-card hero-card--exchange" id="home-hero-card" aria-labelledby="exchange-board-title" aria-busy="true">
@@ -161,7 +167,7 @@
         </div>
       </section>
 
-      <section class="section container">
+      <section class="section container home-skills-section">
         <div class="section-heading">
           <h2 data-cms-key="popular-title" data-cms-label="Popular skills heading">Explore skills to learn and share.</h2>
         </div>
@@ -169,26 +175,30 @@
         <div class="skills-grid home-skill-grid" id="home-featured-skills" aria-busy="true" aria-live="polite">
           <p class="browse-loading" role="status">Loading featured skills…</p>
         </div>
+        <p class="home-skill-more">More to explore: <a href="skill.html?skill=html-css">HTML &amp; CSS <span aria-hidden="true">→</span></a></p>
       </section>
 
-      <section class="section section-alt">
+      <section class="section section-alt" id="how-it-works">
         <div class="container">
           <div class="section-heading">
-            <h2 data-cms-key="steps-title" data-cms-label="How it works heading">A simple path from curious to confident.</h2>
+            <h2 data-cms-key="home-steps-title" data-cms-label="How it works heading">Trade what you know in three steps.</h2>
           </div>
 
           <div class="steps-grid">
             <article class="info-card">
-              <h3 data-cms-key="step-one-title" data-cms-label="Step one title">1. Create your profile</h3>
-              <p data-cms-key="step-one-description" data-cms-label="Step one description">Share the skills you already know and the ones you want to learn.</p>
+              <span class="home-step-number" aria-hidden="true">01</span>
+              <h3 data-cms-key="home-step-one-title" data-cms-label="Step one title">List your skills</h3>
+              <p data-cms-key="home-step-one-description" data-cms-label="Step one description">Tag what you can teach and the skills you want to learn next.</p>
             </article>
             <article class="info-card">
-              <h3 data-cms-key="step-two-title" data-cms-label="Step two title">2. Match with peers</h3>
-              <p data-cms-key="step-two-description" data-cms-label="Step two description">Find learners whose skills overlap with what you want to learn or teach.</p>
+              <span class="home-step-number" aria-hidden="true">02</span>
+              <h3 data-cms-key="home-step-two-title" data-cms-label="Step two title">Match with peers</h3>
+              <p data-cms-key="home-step-two-description" data-cms-label="Step two description">Find members looking for your strengths who already know what you need.</p>
             </article>
             <article class="info-card">
-              <h3 data-cms-key="step-three-title" data-cms-label="Step three title">3. Exchange and grow</h3>
-              <p data-cms-key="step-three-description" data-cms-label="Step three description">Send a request, agree on a session, and build momentum together.</p>
+              <span class="home-step-number" aria-hidden="true">03</span>
+              <h3 data-cms-key="home-step-three-title" data-cms-label="Step three title">Book a live session</h3>
+              <p data-cms-key="home-step-three-description" data-cms-label="Step three description">Send a swap request, book a session, and learn together.</p>
             </article>
           </div>
         </div>
@@ -196,26 +206,62 @@
 
       <section class="section container">
         <div class="section-heading">
-          <h2 data-cms-key="benefits-title" data-cms-label="Benefits heading">A more collaborative way to learn.</h2>
+          <h2 data-cms-key="home-learning-modes-title" data-cms-label="Benefits heading">Learn solo, or swap live.</h2>
         </div>
 
         <div class="testimonial-grid">
-          <article class="testimonial-card">
-            <h3 data-cms-key="benefit-one-title" data-cms-label="Benefit one title">Follow a learning path</h3>
-            <p data-cms-key="benefit-one-description" data-cms-label="Benefit one description">Work through practical lessons at your own pace and keep your progress in one place.</p>
+          <article class="testimonial-card home-mode-card">
+            <h3 data-cms-key="home-mode-one-title" data-cms-label="Benefit one title">Self-paced tracks</h3>
+            <p data-cms-key="home-mode-one-description" data-cms-label="Benefit one description">Follow structured lessons at your own pace and track your progress before jumping into live sessions.</p>
+            <ul class="home-mode-preview home-mode-preview--lessons" aria-label="Example course progress">
+              <li><span aria-hidden="true">✓</span> Module 1: Prompt Basics</li>
+              <li><span aria-hidden="true">✓</span> Module 2: Context Windows</li>
+              <li><span aria-hidden="true">○</span> Module 3: API Workflows</li>
+            </ul>
           </article>
-          <article class="testimonial-card">
-            <h3 data-cms-key="benefit-two-title" data-cms-label="Benefit two title">Learn through exchange</h3>
-            <p data-cms-key="benefit-two-description" data-cms-label="Benefit two description">Connect learning with teaching by sharing the skills you already have.</p>
+          <article class="testimonial-card home-mode-card">
+            <h3 data-cms-key="home-mode-two-title" data-cms-label="Benefit two title">Peer-to-peer swaps</h3>
+            <p data-cms-key="home-mode-two-description" data-cms-label="Benefit two description">Teach a skill you have mastered in exchange for one-to-one coaching from a peer.</p>
+            <div class="home-mode-preview home-mode-preview--swap" aria-label="Example skill exchange">
+              <span>Offering: <strong>HTML &amp; CSS</strong></span>
+              <span class="hero-preview__swap-arrow" aria-hidden="true">↔</span>
+              <span>Learning: <strong>Graphic Design</strong></span>
+            </div>
           </article>
         </div>
       </section>
 
-      <section class="section cta-section" data-auth="guest-home-cta">
-        <div class="container cta-box">
-          <h2 data-cms-key="cta-title" data-cms-label="Home call to action heading">Ready to share your skills and learn faster?</h2>
-          <p data-cms-key="cta-description" data-cms-label="Home call to action description">Explore a skill, start learning, or get in touch with the Skillex team.</p>
-          <a href="signup.html" class="btn" data-cms-key="cta-label" data-cms-label="Home call to action button">Request access</a>
+      <section class="section cta-section home-join-section" data-auth="guest-home-cta">
+        <div class="container cta-box home-join-card">
+          <div class="home-join-card__copy">
+            <p class="eyebrow" data-cms-key="cta-eyebrow" data-cms-label="Invitation section eyebrow">Invitation only</p>
+            <h2 data-cms-key="home-cta-title" data-cms-label="Home call to action heading">Ready to trade what you know?</h2>
+            <p data-cms-key="home-cta-description" data-cms-label="Home call to action description">Request early access to start swapping skills and exploring structured tracks.</p>
+          </div>
+          <form class="home-access-request-form" id="home-access-request-form">
+            <label class="visually-hidden" aria-hidden="true">
+              Leave this field empty
+              <input name="company" tabindex="-1" autocomplete="off" />
+            </label>
+            <label class="visually-hidden" aria-hidden="true">
+              Leave this field empty
+              <input name="bot-field" tabindex="-1" autocomplete="off" />
+            </label>
+            <div class="home-access-request-form__email">
+              <label class="visually-hidden" for="home-access-request-email">Email address</label>
+              <input id="home-access-request-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="Enter your email" required />
+            </div>
+            <div class="home-access-request-form__name-row">
+              <label class="visually-hidden" for="home-access-request-name">Your name</label>
+              <input id="home-access-request-name" name="name" type="text" autocomplete="name" maxlength="80" placeholder="Your name" required />
+              <button class="btn home-join-card__action" type="submit">Request invite</button>
+            </div>
+            <label class="home-access-request-form__consent" for="home-access-request-consent">
+              <input id="home-access-request-consent" type="checkbox" name="privacy-and-terms-consent" value="accepted" required />
+              <span>I agree to the <a href="privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a href="terms.html" target="_blank" rel="noopener noreferrer">Terms</a>, and allow Skillex to review and respond to this request.</span>
+            </label>
+            <p class="form-status" id="home-access-request-status" data-access-request-status role="status" aria-live="polite"></p>
+          </form>
         </div>
       </section>
     </main>

@@ -1041,7 +1041,22 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(homepage, /name="google-site-verification" content="KygdRzP9SjeJACyAkETodHC9Zl6L5okWZuWyTA2SWU0"/);
   assert.doesNotMatch(homepage, /1\.2k\+|4\.2\/5|student rating|100\+ student-led skills/i);
   assert.doesNotMatch(homepage, /trading every day|students nearby|Book sessions/i);
-  assert.match(homepage, /href="signup\.html" class="btn"[^>]*>Request access<\/a>/);
+  assert.match(homepage, /id="home-access-request-form"/);
+  assert.match(homepage, /id="home-access-request-email" name="email" type="email"/);
+  assert.match(homepage, /id="home-access-request-consent" type="checkbox" name="privacy-and-terms-consent"/);
+  const homeAccessForm = homepage.match(/<form class="home-access-request-form" id="home-access-request-form">([\s\S]*?)<\/form>/)?.[1];
+  assert.ok(homeAccessForm, "the homepage access form should exist");
+  assert.doesNotMatch(homeAccessForm, /class="home-access-request-form__name"/);
+  assert.ok(
+    homeAccessForm.indexOf("home-access-request-email") < homeAccessForm.indexOf("home-access-request-name"),
+    "the email field should appear before the name field"
+  );
+  const nameRow = homeAccessForm.match(/<div class="home-access-request-form__name-row">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(nameRow, "the name and invitation action should share the final form row");
+  assert.ok(
+    nameRow.indexOf('name="name"') < nameRow.indexOf('type="submit"'),
+    "the invitation action should follow the name input"
+  );
 
   const contact = fs.readFileSync(path.join(root, "contact.html"), "utf8");
   assert.match(contact, /name="contact"/);
@@ -1137,7 +1152,7 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(app, /backend\.deleteAccount\(password, user\.id\)/);
   const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
   assert.match(home, /id="home-exchange-board"/);
-  assert.match(home, /class="section cta-section" data-auth="guest-home-cta"/);
+  assert.match(home, /class="section cta-section home-join-section" data-auth="guest-home-cta"/);
   assert.match(app, /document\.querySelectorAll\('\[data-auth="guest-home-cta"\]'\)\.forEach\(\(section\) => \{\s*section\.hidden = isLoggedIn;/);
   assert.match(app, /link\.textContent = "Request invitation"/);
   const authStyles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
@@ -1159,8 +1174,8 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(login, /id="login-required-notice" role="status" aria-live="polite" hidden/);
   assert.match(login, /href="forgot-password\.html"/);
   assert.match(login, /class="auth-card auth-invitation-card"/);
-  assert.match(login, /Skillex is invitation-only/);
-  assert.match(login, /Already applied\? Check request status/);
+  assert.match(login, /Invitation-only/);
+  assert.match(login, /Already applied\? Check your request/);
   for (const [page, form] of [
     ["forgot-password.html", "forgot-password-form"],
     ["reset-password.html", "reset-password-form"],
@@ -1197,7 +1212,7 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-learning"/);
   assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-connect"/);
   assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-info"/);
-  assert.match(navigation, /visibleNavigationPages/);
+  assert.match(navigation, /visibleNavigationDestinations/);
   assert.match(navigation, /menuTools\.append\(themeToggle\)/);
   assert.match(navigation, /quick-nav__menu-group" aria-labelledby="quick-nav-menu-account"[\s\S]*?href="signup\.html" data-auth="request-access"/);
   assert.doesNotMatch(navigation, /template-topline/);
@@ -1250,7 +1265,7 @@ test("site pages consistently load the backend and use the Skillex origin", () =
   assert.match(styles, /animation:\s*brand-mark-trace-reduced 4\.8s ease-in-out infinite !important;/);
   assert.match(styles, /:root\[data-theme="dark"\] \.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\.active:hover[\s\S]*?background:\s*transparent !important;/);
   const homePage = fs.readFileSync(path.join(root, "index.html"), "utf8");
-  assert.match(homePage, /id="home-skill-search"[^>]*placeholder="Search skills"/);
+  assert.match(homePage, /id="home-skill-search"[^>]*placeholder="Search skills\.\.\."/);
   assert.match(styles, /@media \(min-width: 768px\) and \(max-width: 899\.99px\)\s*\{\s*\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\s*\{\s*width:\s*44px;\s*min-width:\s*44px;\s*min-height:\s*44px;/);
   assert.match(styles, /@media \(max-width: 767\.99px\)\s*\{\s*\.page-back-link,[\s\S]*?\.hero-preview__action\s*\{\s*min-height:\s*44px;/);
   assert.match(styles, /\.site-header \.logo__wordmark\s*\{\s*position:\s*absolute;\s*width:\s*1px;\s*height:\s*1px;[^}]*clip:\s*rect/);
@@ -1383,18 +1398,55 @@ test("homepage visual hierarchy uses neutral course cards and readable actions",
   const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
 
   assert.match(home, /<main class="home-page">/);
-  assert.doesNotMatch(home, /A quieter way to grow/);
-  assert.match(styles, /\.home-page \.hero h1,\s*\.home-page \.hero h1 em\s*\{[^}]*font-style:\s*normal;/);
-  assert.match(styles, /\.home-page \.hero-search \.btn\s*\{[^}]*font-family:\s*"DM Sans"[^}]*font-weight:\s*700;/);
-  assert.match(styles, /\.home-page \.hero-card--exchange\s*\{[^}]*background:\s*var\(--surface-1\);[^}]*backdrop-filter:\s*none;/);
-  assert.match(styles, /html\.dark \.home-page \.hero-card--exchange,[\s\S]*?background:\s*var\(--surface-1\);[^}]*backdrop-filter:\s*none;/);
+  assert.match(home, /Trade skills, not cash\. <em>Learn from real people\.<\/em>/);
+  assert.match(home, /peer-to-peer learning community where teaching what you know unlocks live 1-on-1 sessions and structured skill tracks/);
+  assert.match(home, /class="hero-cta-primary" href="signup\.html" data-auth="guest-only">Request an invite/);
+  assert.doesNotMatch(home, /class="hero-cta-secondary"/);
+  assert.match(home, /Start with one skill you can teach and one you want to learn/);
+  assert.match(home, /id="how-it-works"/);
+  assert.match(home, /Trade what you know in three steps/);
+  assert.match(home, /Learn solo, or swap live/);
+  assert.match(home, /Ready to trade what you know\?[\s\S]*?Request early access to start swapping skills and exploring structured tracks/);
+  assert.doesNotMatch(home, /1,200\+|80\+ practical skills/);
+  assert.doesNotMatch(home, /SKILLEX\s*\/\s*02|A quieter way to grow/);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, "login.html"), "utf8"), /SKILLEX\s*\/\s*02/);
+  assert.match(styles, /\.home-page \.hero-copy h1,[\s\S]*?font-family:\s*"Newsreader", Georgia, serif;/);
+  assert.match(styles, /\.home-page \.hero-card--exchange\s*\{[^}]*border:\s*1px solid #DCE5DF;[^}]*box-shadow:\s*0 10px 30px rgba\(27, 77, 62, 0\.05\);/);
+  assert.match(styles, /\.home-page \.home-skill-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\);/);
+  assert.match(styles, /\.home-page \.home-skill-grid\s*\{[^}]*width:\s*min\(100%, 880px\);/);
+  assert.match(styles, /\.home-page \.home-skill-grid > \.skill-card:not\(\.skill-card--featured\)\s*\{[^}]*grid-column:\s*auto;/);
+  assert.match(home, /class="home-skill-more"[\s\S]*?href="skill\.html\?skill=html-css">HTML &amp; CSS/);
+  assert.match(app, /const renderHomeSkillCards = \(\) => homeTracks\s*\.filter\(\(track\) => track\.course\.id !== "html-css"\)/);
+  assert.match(styles, /@media \(max-width: 700px\)\s*\{[\s\S]*?\.home-page \.home-skill-grid\s*\{[^}]*max-width:\s*420px;[^}]*grid-template-columns:\s*minmax\(0, 1fr\);/);
+  assert.match(styles, /@media \(min-width: 700\.01px\) and \(max-width: 900px\)\s*\{[\s\S]*?\.home-page \.home-skill-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(styles, /\.home-page \.home-access-request-form__consent\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*row;[^}]*align-items:\s*flex-start;/);
+  assert.match(styles, /\.home-page \.home-access-request-form__consent input\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/);
+  assert.match(styles, /\.home-page \.hero-copy \.hero-actions\s*\{[^}]*justify-content:\s*flex-start !important;/);
+  assert.match(styles, /@media \(max-width: 700px\)\s*\{[\s\S]*?\.home-page \.home-skill-grid \.skill-card--featured,\s*\.home-page \.home-skill-grid \.skill-card--featured:hover\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) !important;/);
+  assert.match(styles, /@media \(max-width: 900px\)\s*\{[\s\S]*?\.site-header \.quick-nav\.is-expanded \.quick-nav__menu:not\(\[hidden\]\)\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) !important;/);
+  assert.match(styles, /\.home-page \.home-skill-grid \.skill-card--featured,[\s\S]*?grid-column:\s*span 2;[\s\S]*?grid-template-columns:\s*minmax\(0, 1\.2fr\) minmax\(190px, \.8fr\);/);
+  assert.match(styles, /\.home-page \.hero-preview__swap-arrow\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*border-radius:\s*50%;/);
   assert.match(app, /card\.classList\.toggle\("has-member-board", Boolean\(user\?\.id\)\)/);
   assert.match(app, /hero-preview__exchange-gate hero-preview__exchange-gate--member/);
+  assert.match(app, /class="hero-popular__chip" type="button" data-home-search-skill=/);
+  assert.match(app, /preferredPopularIds = \["ai-automation", "ai-prompt-engineering", "communication-skills"\]/);
+  assert.match(app, /homeTrackDefinitions = \[[\s\S]*?communication-skills[\s\S]*?entrepreneurship[\s\S]*?graphic-design[\s\S]*?html-css/);
+  assert.match(app, /home-access-request-form[\s\S]*handleAccessRequestSubmit/);
+  assert.match(app, /search\.value = skill\.title;[\s\S]*?search\.focus/);
+  const guestHero = app.match(/if \(!user\?\.id\) \{\s*const featuredId = window\.__SKILLEX_FEATURED_SKILL_ID;[\s\S]*?\n    return;\n  \}/)?.[0];
+  assert.ok(guestHero, "guest homepage should render its featured course and skill-swap preview");
+  assert.match(guestHero, /hero-preview__metadata/);
+  assert.match(guestHero, /Peer offers[\s\S]*UI Design[\s\S]*You offer[\s\S]*AI Automation/);
+  assert.doesNotMatch(guestHero, /Amina|>AM</);
+  assert.match(guestHero, /href="signup\.html">Request swap/);
+  assert.doesNotMatch(guestHero, /href="login\.html"/);
+  assert.match(app, /\|\| "Explore track"/);
   assert.match(styles, /\.home-page \.hero-card--exchange\.has-member-board \.hero-preview__exchange-gate--member\s*\{[^}]*position:\s*static;[^}]*margin-top:\s*16px;/);
   assert.match(styles, /\.home-page \.hero-card--exchange\.has-member-board \.hero-preview__action\s*\{[^}]*background:\s*#0f4936;[^}]*color:\s*#fff;/);
-  assert.match(styles, /\.home-page \.home-skill-grid \.skill-card:not\(\.skill-card--featured\),\s*\.home-page \.home-skill-grid \.skill-card:not\(\.skill-card--featured\):hover\s*\{[^}]*background:\s*var\(--surface-1\)/);
-  assert.match(styles, /\.home-page \.home-skill-grid \.skill-card--featured,\s*\.home-page \.home-skill-grid \.skill-card--featured:hover\s*\{[^}]*background:\s*var\(--lime\)/);
-  assert.match(styles, /\.home-page \.cta-section \.cta-box > \.btn,[\s\S]*?\{[^}]*background:\s*#D99A3A;[^}]*color:\s*#10251b;/);
+  assert.match(styles, /--home-bg:\s*#F6F8F6;[\s\S]*?--home-surface:\s*#FFFFFF;[\s\S]*?--home-accent:\s*#1B4D3E;/);
+  assert.match(styles, /--home-bg:\s*#0C100E;[\s\S]*?--home-surface:\s*#141B18;[\s\S]*?--home-inner:\s*#1C2621;/);
+  assert.match(styles, /@media \(min-width: 901px\)\s*\{[\s\S]*?\.home-page \.hero-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1\.05fr\) minmax\(360px, \.95fr\) !important;/);
+  assert.match(styles, /@media \(max-width: 900px\)\s*\{[\s\S]*?\.home-page \.hero-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) !important;/);
 });
 
 test("page navigation keeps stylesheets active and shows page-specific skeletons", () => {
@@ -1421,7 +1473,7 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(navigation, /"terms\.html": \["index\.html", "Home"\]/);
   assert.match(navigation, /"signup\.html": "index\.html"/);
   assert.match(navigation, /href="communities\.html"><svg[\s\S]*?<span>Community<\/span>/);
-  assert.match(navigation, /href="swap\.html" aria-label="Exchange"/);
+  assert.match(navigation, /href="swap\.html" data-auth="member-only" aria-label="Exchange"/);
   assert.match(navigation, /window\.getComputedStyle\(link\)\.display !== "none"/);
   assert.match(navigation, /moreButton\.classList\.toggle\("has-current-page", Boolean\(currentPageInMenu\)\)/);
   assert.match(navigation, /const eventPath = event\.composedPath\(\)/);
@@ -1443,11 +1495,13 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)\.has-active-indicator::before\s*\{[^}]*display:\s*block !important;[^}]*content:\s*"" !important;/);
   assert.match(styles, /\.site-header \.quick-nav__more\s*\{[^}]*min-width: 48px;[\s\S]*?font-size: 10px;/);
   assert.match(styles, /\.site-header \.navbar,\s*\.site-header \.navbar\.container\s*\{\s*display: grid;\s*grid-template-columns: auto minmax\(0, 1fr\);\s*grid-template-areas: "brand navigation";/);
-  assert.match(styles, /\.site-header \.nav-actions\s*\{\s*display: none !important;/);
+  assert.match(styles, /\.site-header \.nav-actions \[data-auth="login"\]\s*\{[^}]*min-width:\s*56px;/);
   assert.doesNotMatch(homePage, /home-member-access/);
   assert.match(app, /const featuredId = window\.__SKILLEX_FEATURED_SKILL_ID/);
-  assert.match(app, /<section class="hero-preview__exchange-gate hero-preview__exchange-gate--guest" aria-label="Member access">[\s\S]*?<a href="signup\.html">Request invitation<\/a>[\s\S]*?<a href="login\.html">Log in<\/a>[\s\S]*?<\/section>/);
-  assert.match(styles, /\.home-page \.hero-card--exchange \.hero-preview__exchange-gate--guest\s*\{[^}]*border-inline-start:\s*4px solid var\(--primary\);[^}]*background:\s*color-mix/);
+  assert.match(app, /<section class="hero-preview__exchange-gate hero-preview__exchange-gate--guest" aria-label="Sample skill swap">[\s\S]*?Peer offers[\s\S]*?UI Design[\s\S]*?You offer[\s\S]*?AI Automation[\s\S]*?<\/section>/);
+  assert.match(styles, /\.home-page \.hero-card--exchange \.hero-preview__exchange-gate--guest\s*\{[^}]*margin-top:\s*26px;[^}]*border:\s*1px solid var\(--home-border\);[^}]*border-radius:\s*12px;/);
+  assert.match(styles, /\.site-header\.site-header--guest \.nav-actions\s*\{\s*display:\s*flex;/);
+  assert.match(styles, /\.home-page \.hero-card--exchange\s*\{[^}]*transform:\s*none;/);
   assert.match(styles, /\.quick-nav__backdrop\s*\{\s*position:\s*fixed;\s*z-index:\s*999;\s*inset:\s*0;/);
   assert.doesNotMatch(styles, /quick-nav-menu-open/);
   assert.match(styles, /\.site-header \.quick-nav\.is-expanded \.quick-nav__menu\s*\{\s*position:\s*fixed;\s*top:\s*calc\(env\(safe-area-inset-top\) \+ 68px\);\s*right:\s*8px;/);
@@ -1458,7 +1512,8 @@ test("page navigation keeps stylesheets active and shows page-specific skeletons
   assert.match(navigation, /document\.addEventListener\("touchmove", preventPageScrollOutsideOpenMenu, \{ passive: false \}\)/);
   assert.match(navigation, /if \(!openMenu \|\| openMenu\.contains\(event\.target\)\) return;/);
   assert.match(navigation, /siteHeader\?\.classList\.toggle\("quick-nav-open", expanded\)/);
-  assert.match(app, /link\.style\.display = isLoggedIn \|\| isDesktopPrimaryLink \? "" : "none";/);
+  assert.match(app, /if \(link\.closest\("\.quick-nav__links"\)\) link\.hidden = !isLoggedIn;/);
+  assert.match(app, /link\.style\.display = isLoggedIn \? "" : "none";/);
   assert.match(navigation, /const timeout = window\.setTimeout\(\(\) => controller\.abort\(\), 20000\)/);
   assert.match(navigation, /You're offline\. Reconnect to open this page\./);
   assert.match(navigation, /window\.addEventListener\("offline"/);
@@ -1554,7 +1609,7 @@ test("invitation callbacks show verified account setup and use the invited reque
   assert.match(app, /session\.user\.user_metadata\?\.access_request_id/);
   assert.match(app, /getInvitationSetupRoute\(session, window\.location\.href, pageAtStart\)/);
   assert.match(app, /Invitation verified for \$\{email\}/);
-  assert.match(signupPage, /expect an invitation email from Supabase/);
+  assert.match(signupPage, /If approved, you’ll receive an email with steps to set up your account/);
   assert.match(app, /Accept it, then create your password and complete your profile/);
   assert.match(invitePage, /id="complete-invitation-account"[^>]*hidden/);
   assert.match(invitePage, /id="complete-invitation-form"/);

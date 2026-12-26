@@ -133,6 +133,20 @@
       .find((main) => !main.closest(".page-skeleton")) || null;
   }
 
+  function getRouteHashTarget(target) {
+    if (!target.hash) return null;
+    try {
+      return document.getElementById(decodeURIComponent(target.hash.slice(1)));
+    } catch (error) {
+      console.error("Could not decode the Skillex page anchor:", error);
+      return null;
+    }
+  }
+
+  function scrollToRouteHash(target) {
+    getRouteHashTarget(target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   function loadScripts(documentToRender) {
     const scripts = [...documentToRender.body.querySelectorAll("script")];
     const pendingScripts = [];
@@ -211,7 +225,8 @@
     const themeToggle = actionThemeToggle || menuThemeToggle;
 
     if (themeToggle && navActions && menuTools) {
-      if (window.matchMedia("(max-width: 768.99px)").matches) {
+      const isCompactViewport = window.matchMedia("(max-width: 900px)").matches;
+      if (isCompactViewport) {
         if (themeToggle.parentElement !== menuTools) menuTools.append(themeToggle);
       } else if (themeToggle.parentElement !== navActions) {
         navActions.insertBefore(themeToggle, navActions.firstChild);
@@ -227,19 +242,23 @@
       return Boolean(current);
     };
 
-    const visibleNavigationPages = new Set(
+    const getNavigationDestination = (link) => {
+      const href = link.getAttribute("href");
+      return href ? new URL(href, window.location.href).href : null;
+    };
+    const visibleNavigationDestinations = new Set(
       [
-        ...quickNav.querySelectorAll(".quick-nav__links:not(.quick-nav__menu) .quick-nav__link[data-mobile-primary]"),
+        ...quickNav.querySelectorAll(".quick-nav__links:not(.quick-nav__menu) .quick-nav__link"),
         ...(navActions?.querySelectorAll("a[href]") || [])
       ]
         .filter((link) => isNavigationElementVisible(link))
-        .map((link) => link.getAttribute("href")?.split(/[?#]/)[0].split("/").pop())
+        .map(getNavigationDestination)
         .filter(Boolean)
     );
 
     menu?.querySelectorAll(".quick-nav__link").forEach((link) => {
-      const targetPage = link.getAttribute("href")?.split(/[?#]/)[0].split("/").pop();
-      link.dataset.primaryDuplicate = String(visibleNavigationPages.has(targetPage));
+      const target = getNavigationDestination(link);
+      link.dataset.primaryDuplicate = String(Boolean(target && visibleNavigationDestinations.has(target)));
       link.dataset.menuAuthHidden = String(link.hidden || link.style.display === "none");
     });
 
@@ -315,9 +334,11 @@
           <nav class="quick-nav__links" aria-label="Primary navigation">
             <a class="quick-nav__link" data-mobile-primary href="index.html" data-desktop-label="Home"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
             <a class="quick-nav__link" data-mobile-primary href="browse.html" data-desktop-label="Discover"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><span>Discover</span></a>
+            <a class="quick-nav__link" data-mobile-primary data-auth="guest-only" data-compact-menu-only href="index.html#how-it-works" data-desktop-label="How It Works"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.36-6.36-2.12 2.12M7.76 16.24l-2.12 2.12m12.72 0-2.12-2.12M7.76 7.76 5.64 5.64"/><circle cx="12" cy="12" r="4"/></svg><span>How It Works</span></a>
+            <a class="quick-nav__link" data-mobile-primary data-auth="guest-only" data-compact-menu-only href="communities.html" data-desktop-label="Community"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
             <a class="quick-nav__link" data-mobile-primary href="dashboard.html" data-auth="dashboard" data-desktop-label="Dashboard" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg><span>Dashboard</span></a>
-            <a class="quick-nav__link" data-mobile-primary href="swap.html" data-desktop-label="Exchange"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h15l-3-3M20 17H5l3 3"/></svg><span>Exchange</span></a>
-            <a class="quick-nav__link" data-mobile-primary href="communities.html"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
+            <a class="quick-nav__link" data-mobile-menu-only data-auth="member-only" href="swap.html" data-desktop-label="Exchange"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h15l-3-3M20 17H5l3 3"/></svg><span>Exchange</span></a>
+            <a class="quick-nav__link" data-mobile-menu-only data-auth="member-only" href="communities.html"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
           </nav>
           <nav class="quick-nav__links quick-nav__menu" id="quick-nav-menu" aria-label="More navigation" hidden>
             <div class="quick-nav__menu-intro">
@@ -331,12 +352,19 @@
                 <a class="quick-nav__link" href="saved-skills.html" data-auth="member-only" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/></svg><span>Saved skills</span></a>
               </div>
             </section>
+            <section class="quick-nav__menu-group" aria-labelledby="quick-nav-menu-explore">
+              <h2 id="quick-nav-menu-explore">Explore</h2>
+              <div class="quick-nav__menu-items">
+                <a class="quick-nav__link" href="index.html#how-it-works" data-auth="guest-only"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.36-6.36-2.12 2.12M7.76 16.24l-2.12 2.12m12.72 0-2.12-2.12M7.76 7.76 5.64 5.64"/><circle cx="12" cy="12" r="4"/></svg><span>How It Works</span></a>
+                <a class="quick-nav__link" href="communities.html" data-auth="guest-only"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
+              </div>
+            </section>
             <section class="quick-nav__menu-group" aria-labelledby="quick-nav-menu-connect">
               <h2 id="quick-nav-menu-connect">Connect</h2>
               <div class="quick-nav__menu-items">
                 <a class="quick-nav__link" href="messages.html" data-auth="member-only" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-5 4v-4.5a2 2 0 0 1-2-2z"/><path d="M8 8h8m-8 4h5"/></svg><span>Messages</span><span class="messages-nav-badge" data-message-count hidden></span></a>
-                <a class="quick-nav__link" href="communities.html"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
-                <a class="quick-nav__link" href="swap.html" aria-label="Exchange"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h15l-3-3M20 17H5l3 3"/></svg><span>Exchange</span></a>
+                <a class="quick-nav__link" href="communities.html" data-auth="member-only"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zm13-9a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3 4.6v1"/></svg><span>Community</span></a>
+                <a class="quick-nav__link" href="swap.html" data-auth="member-only" aria-label="Exchange"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h15l-3-3M20 17H5l3 3"/></svg><span>Exchange</span></a>
               </div>
             </section>
             <section class="quick-nav__menu-group" aria-labelledby="quick-nav-menu-account">
@@ -469,8 +497,10 @@
       }
       const label = labelSpan?.textContent.trim();
       if (label) link.setAttribute("aria-label", label);
-      const targetPage = link.getAttribute("href")?.split("/").pop() || "index.html";
-      if (activePage === targetPage) {
+      const targetUrl = new URL(link.getAttribute("href"), window.location.origin);
+      const targetPage = targetUrl.pathname.split("/").pop() || "index.html";
+      const targetAnchorMatches = !targetUrl.hash || targetUrl.hash === window.SKILLEX_ROUTE_URL.hash;
+      if (activePage === targetPage && targetAnchorMatches) {
         link.classList.add("active");
         link.setAttribute("aria-current", "page");
       } else {
@@ -563,7 +593,8 @@
       const quickNav = document.querySelector(".quick-nav");
       if (quickNav) positionCurrentActiveIndicator(quickNav);
       getPageMain()?.removeAttribute("aria-busy");
-      if (initialized) window.scrollTo(0, 0);
+      if (getRouteHashTarget(target)) scrollToRouteHash(target);
+      else if (initialized) window.scrollTo(0, 0);
     }
   }
 
@@ -574,6 +605,30 @@
     const target = resolveRoute(requestedUrl);
     if (!target) {
       window.location.assign(requestedUrl.href);
+      return;
+    }
+
+    const currentRoute = window.SKILLEX_ROUTE_URL;
+    if (target.hash && currentRoute.pathname === target.pathname && currentRoute.search === target.search) {
+      if (target.href === renderedRoute) {
+        scrollToRouteHash(target);
+        return;
+      }
+      const routePath = `${target.pathname}${target.search}${target.hash}`;
+      window.SKILLEX_ROUTE_URL = target;
+      renderedRoute = target.href;
+      try {
+        sessionStorage.setItem(routeKey, routePath);
+      } catch (error) {
+        console.error("Could not save the current Skillex page:", error);
+      }
+      if (historyMode === "push") {
+        history.pushState({ skillexRoute: routePath }, "", window.location.origin);
+      } else if (historyMode === "replace" && !isAuthCallback(target)) {
+        history.replaceState({ skillexRoute: routePath }, "", window.location.origin);
+      }
+      renderQuickNavigation();
+      scrollToRouteHash(target);
       return;
     }
 
@@ -674,6 +729,9 @@
   });
 
   renderQuickNavigation();
+  if (window.SKILLEX_ROUTE_URL.hash) {
+    requestAnimationFrame(() => scrollToRouteHash(window.SKILLEX_ROUTE_URL));
+  }
   const settleActiveIndicator = () => {
     const quickNav = document.querySelector(".quick-nav");
     if (quickNav) positionCurrentActiveIndicator(quickNav);
@@ -683,6 +741,22 @@
   } else {
     window.addEventListener("load", settleActiveIndicator, { once: true });
   }
+  const getNavigationViewport = () => [
+    window.matchMedia("(min-width: 768px)").matches,
+    window.matchMedia("(min-width: 901px)").matches
+  ].join(":");
+  let navigationViewport = getNavigationViewport();
+  let navigationResizeFrame = 0;
+  window.addEventListener("resize", () => {
+    const nextViewport = getNavigationViewport();
+    if (nextViewport === navigationViewport) return;
+    navigationViewport = nextViewport;
+    window.cancelAnimationFrame(navigationResizeFrame);
+    navigationResizeFrame = window.requestAnimationFrame(() => {
+      navigationResizeFrame = 0;
+      renderQuickNavigation();
+    });
+  }, { passive: true });
   if (!isDirectPage && window.SKILLEX_ROUTE_URL.pathname !== "/"
     && window.SKILLEX_ROUTE_URL.pathname !== "/index.html") {
     navigate(window.SKILLEX_ROUTE_URL, "replace");

@@ -77,8 +77,11 @@
 
     <main class="container page-shell auth-shell auth-shell--login">
       <section class="auth-card auth-login-card">
-        <p class="eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Login eyebrow">Member access</p>
-        <h1 data-cms-key="hero-title" data-cms-label="Login heading">Log into Skillex</h1>
+        <div class="auth-login-card__intro">
+          <p class="eyebrow auth-login-card__eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Login eyebrow">Member access</p>
+          <h1 data-cms-key="hero-title" data-cms-label="Login heading">Welcome back.</h1>
+          <p class="auth-login-card__lead">Sign in to continue learning, sharing, and connecting with your community.</p>
+        </div>
         <p class="auth-notice" id="login-required-notice" role="status" aria-live="polite" hidden></p>
         <form class="contact-form auth-form" id="login-form" autocomplete="on" novalidate>
           <label>
@@ -98,11 +101,25 @@
         </form>
       </section>
       <aside class="auth-card auth-invitation-card" aria-labelledby="invitation-heading">
-        <p class="eyebrow">Membership</p>
-        <h2 id="invitation-heading">New to Skillex?</h2>
-        <p>Skillex is invitation-only. Request access to be considered for membership.</p>
-        <a class="btn" href="signup.html">Request invitation</a>
-        <a class="auth-status-link" href="signup.html#new-request">Already applied? Check request status</a>
+        <div class="auth-invitation-card__topline">
+          <span class="auth-invitation-card__badge">Invitation-only</span>
+        </div>
+        <div class="auth-invitation-card__copy">
+          <p class="eyebrow">A better way to grow</p>
+          <h2 id="invitation-heading">Learn with people, not just lessons.</h2>
+          <p>Join a community where you can practice a skill and share what you know.</p>
+        </div>
+        <ul class="auth-invitation-card__benefits" aria-label="What membership offers">
+          <li>Practical learning paths</li>
+          <li>Skill exchanges with peers</li>
+        </ul>
+        <div class="auth-invitation-card__actions">
+          <a class="btn" href="signup.html">
+            Request an invitation
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
+          </a>
+          <a class="auth-status-link" href="signup.html#new-request">Already applied? Check your request</a>
+        </div>
       </aside>
     </main>
 

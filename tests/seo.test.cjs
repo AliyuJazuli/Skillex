@@ -135,7 +135,7 @@ test("Google Tag Manager is limited to public content pages and disclosed in pri
   assert.doesNotMatch(fs.readFileSync(path.join(root, "contact.html"), "utf8"), /google-tag-manager\.js/);
 });
 
-test("homepage share metadata uses the branded large social preview and current messaging description", () => {
+test("homepage share metadata uses the branded large social preview and skill-swap description", () => {
   const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
   const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
   const privacy = fs.readFileSync(path.join(root, "privacy.html"), "utf8");
@@ -145,7 +145,9 @@ test("homepage share metadata uses the branded large social preview and current 
   assert.match(home, /property="og:image:width" content="1200"/);
   assert.match(home, /property="og:image:height" content="630"/);
   assert.match(home, /name="twitter:card" content="summary_large_image"/);
-  assert.match(home, /name="description" content="[^"]*message peers after an exchange is accepted/);
+  assert.match(home, /name="description" content="Swap skills one-to-one with peers or take bite-sized courses on Skillex\. No money required, just share what you know\."/);
+  assert.match(home, /property="og:description" content="Swap skills one-to-one with peers or take bite-sized courses on Skillex\. No money required, just share what you know\."/);
+  assert.match(home, /name="twitter:description" content="Swap skills one-to-one with peers or take bite-sized courses on Skillex\. No money required, just share what you know\."/);
   assert.match(app, /function renderSkillDetailPage\(\) \{\s*const detailContainer = document\.getElementById\("skill-detail"\);\s*if \(!detailContainer\) return;/);
   assert.ok(readme.includes("`assets/skillex-social.png`"));
   assert.match(readme, /unsend their own messages within 15 minutes/);

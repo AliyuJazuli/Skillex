@@ -67,7 +67,7 @@ function showBackendStatus(message) {
     status = document.createElement("p");
     status.className = "backend-status";
     status.dataset.backendStatus = "true";
-    status.setAttribute("role", "status");
+    status.setAttribute("role", "alert");
     status.setAttribute("aria-live", "polite");
     [...document.querySelectorAll("main")]
       .find((main) => !main.closest(".page-skeleton"))?.prepend(status);
@@ -116,7 +116,7 @@ function getUserFacingError(error, fallback) {
   if (/invalid login credentials|invalid email or password/i.test(message)) {
     return "The email or password is incorrect. Check your details and try again.";
   }
-  if (networkFailure) return "We couldn't reach Skillex. Check your connection and try again.";
+  if (networkFailure) return "Skillex couldn't connect to its service. Your change may not have been saved; try again shortly.";
   if (status === 401 || /session.*expired|invalid jwt/i.test(message)) {
     return "Your session has expired. Log in again and try once more.";
   }
@@ -5163,6 +5163,7 @@ function initializeMessageNotifications(user = getCurrentUser(), force = false, 
 function updateAuthLinks() {
   const currentUser = getCurrentUser();
   const isLoggedIn = !!currentUser;
+  document.querySelector(".site-header")?.classList.toggle("site-header--guest", !isLoggedIn);
   const navActions = document.querySelector(".nav-actions");
 
   if (navActions) {
@@ -5225,6 +5226,7 @@ function updateAuthLinks() {
   loginElements.forEach((link) => {
     link.textContent = "Login";
     link.href = "login.html";
+    link.hidden = isLoggedIn;
     link.style.display = isLoggedIn ? "none" : "";
   });
   dashboardElements.forEach((link) => {
@@ -5237,9 +5239,8 @@ function updateAuthLinks() {
       link.textContent = "Dashboard";
     }
     link.href = "dashboard.html";
-    const isDesktopPrimaryLink = Boolean(link.closest(".quick-nav__links:not(.quick-nav__menu)"));
-    if (isDesktopPrimaryLink) link.hidden = false;
-    link.style.display = isLoggedIn || isDesktopPrimaryLink ? "" : "none";
+    if (link.closest(".quick-nav__links")) link.hidden = !isLoggedIn;
+    link.style.display = isLoggedIn ? "" : "none";
   });
   settingsElements.forEach((link, index) => {
     const label = link.querySelector("span");
@@ -5275,6 +5276,7 @@ function updateAuthLinks() {
     element.style.display = isLoggedIn ? "none" : "";
   });
   guestOnlyElements.forEach((element) => {
+    element.hidden = isLoggedIn;
     element.style.display = isLoggedIn ? "none" : "";
   });
   memberOnlyElements.forEach((element) => {
@@ -5314,7 +5316,7 @@ function applyTheme() {
   document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
   document.documentElement.setAttribute("data-theme-preference", preference);
   document.documentElement.style.colorScheme = isDark ? "dark" : "light";
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#0A100D" : "#F4F7F2");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#0D110F" : "#F4F7F2");
 
   if (themeToggle) {
     const icon = themeToggle.querySelector(".theme-toggle__icon");
@@ -5619,84 +5621,126 @@ function renderDashboard() {
 
   if (!currentUser) return;
 
-  if (profileContainer) {
-    const goals = [currentUser.learnGoals, currentUser.teachGoals].filter(Boolean).join(" • ");
-    profileContainer.innerHTML = `
-      <h3>${currentUser.name}</h3>
-      <p>${currentUser.bio || "Keep building your learning journey with Skillex."}</p>
-      <p><strong>Email:</strong> ${currentUser.email}</p>
-      <p><strong>Role:</strong> ${currentUser.role || "Learner"}</p>
-      ${goals ? `<p><strong>Learning focus:</strong> ${goals}</p>` : ""}
-      <p><strong>Joined:</strong> ${currentUser.joinedAt ? new Date(currentUser.joinedAt).toLocaleDateString() : "Recently"}</p>
-    `;
-  }
-
-  // Stats: total time, streak, enrolled/completed
   const timeMap = readStorage(STORAGE_KEYS.timeSpent, {});
-  const totalSeconds = Object.values(timeMap).reduce((s, v) => s + (v || 0), 0);
+  const totalSeconds = Object.values(timeMap).reduce((sum, value) => {
+    const seconds = Number(value);
+    return sum + (Number.isFinite(seconds) ? Math.max(0, seconds) : 0);
+  }, 0);
   const totalMinutes = Math.round(totalSeconds / 60);
   const streak = getLearningStreak();
   const recommendations = computeRecommendations();
   const progressMap = getSkillProgressMap();
-  const enrolledSkills = Object.keys(progressMap).length;
+  const completedLessons = Object.entries(progressMap).flatMap(([skillId, progress]) => {
+    const skill = getSkillById(skillId);
+    return (progress.completedLessons || []).map((title) => ({
+      skillId,
+      skillTitle: skill?.title || skillId,
+      title
+    }));
+  });
+  const activeSkills = Object.keys(progressMap).filter((skillId) => {
+    const progress = getSkillProgress(skillId);
+    return getSkillProgressPercent(skillId) < 100
+      && (progress.activeLesson || progress.completedLessons?.length);
+  }).length;
   const completedSkills = Object.keys(progressMap).filter((skillId) =>
     getSkillProgressPercent(skillId) === 100).length;
-  const activeExchanges = readStorage(STORAGE_KEYS.swapRequests, []).filter((request) =>
-    request.status === "accepted").length;
+  const savedSkills = getSavedSkills();
+  const timeLabel = totalMinutes >= 60
+    ? `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`
+    : `${totalMinutes} min`;
 
-  const statsEl = document.getElementById('dashboard-stats');
-  if (statsEl) {
-    statsEl.innerHTML = `
-      <div class="stat-row">
-        <div class="stat-block"><strong>${totalMinutes}</strong><div class="stat-label">minutes learned</div></div>
-        <div class="stat-block"><strong>${streak}</strong><div class="stat-label">day streak</div></div>
-        <div class="stat-block"><strong>${getSavedSkills().length}</strong><div class="stat-label">skills saved</div></div>
-      </div>
-      <div class="stat-row">
-        <div class="stat-block"><strong>${recommendations.length}</strong><div class="stat-label">new recommendations</div></div>
-        <div class="stat-block"><strong>${enrolledSkills}</strong><div class="stat-label">skills in progress</div></div>
-        <div class="stat-block"><strong>${completedSkills}</strong><div class="stat-label">skills completed</div></div>
-        <div class="stat-block"><strong>${activeExchanges}</strong><div class="stat-label">active exchanges</div></div>
+  if (profileContainer) {
+    const displayName = String(currentUser.name || "Learner").trim() || "Learner";
+    const firstName = displayName.split(/\s+/)[0];
+    const goals = [currentUser.learnGoals, currentUser.teachGoals]
+      .filter(Boolean)
+      .map((goal) => String(goal).trim())
+      .filter(Boolean);
+    profileContainer.innerHTML = `
+      <span class="learner-dashboard__avatar" aria-hidden="true">${escapeHTML(displayName.slice(0, 1).toLocaleUpperCase())}</span>
+      <div class="learner-dashboard__welcome-copy">
+        <p class="eyebrow">Your learning space</p>
+        <h2>Welcome back, ${escapeHTML(firstName)}</h2>
+        <p>${escapeHTML(currentUser.bio || "Your next step is ready when you are.")}</p>
+        ${goals.length ? `<span class="learner-dashboard__focus">${escapeHTML(goals.slice(0, 2).join(" · "))}</span>` : ""}
       </div>
     `;
   }
 
+  const primaryAction = document.getElementById("dashboard-primary-action");
+  if (primaryAction) {
+    const learningCandidates = [...new Set([
+      ...getRecentlyViewed(),
+      ...Object.keys(progressMap),
+      ...savedSkills
+    ])]
+      .map((skillId) => getSkillById(skillId))
+      .filter((skill) => skill && getSkillProgressPercent(skill.id) < 100);
+    const nextSkill = learningCandidates[0];
+    if (nextSkill) {
+      const progress = getSkillProgress(nextSkill.id);
+      primaryAction.href = getSkillLearningHref(nextSkill);
+      primaryAction.textContent = progress.activeLesson || progress.completedLessons?.length
+        ? "Continue learning"
+        : "Start learning";
+    }
+  }
+
+  const statsEl = document.getElementById("dashboard-stats");
+  if (statsEl) {
+    const metrics = [
+      [completedLessons.length.toLocaleString(), "Lessons completed"],
+      [activeSkills.toLocaleString(), "Skills in progress"],
+      [timeLabel, "Learning time"],
+      [`${streak.toLocaleString()} days`, "Current streak"]
+    ];
+    statsEl.innerHTML = metrics.map(([value, label]) => `
+      <article class="learner-dashboard__stat">
+        <strong>${escapeHTML(value)}</strong>
+        <span>${escapeHTML(label)}</span>
+      </article>
+    `).join("");
+  }
+
   if (savedList) {
-    const savedSkills = getSavedSkills();
     if (savedSkills.length) {
       savedList.innerHTML = `
         <div class="rec-list">
-          ${savedSkills
+          ${savedSkills.slice(0, 4)
             .map((skillId) => {
               const skill = getSkillById(skillId);
-              return `<div class="rec-item"><a href="${getSkillLearningHref(skill)}">${escapeHTML(skill?.title || skillId)}</a><span class="status-pill">Saved</span></div>`;
+              return skill
+                ? `<div class="rec-item"><a href="${escapeHTML(getSkillLearningHref(skill))}">${escapeHTML(skill.title)}</a><span class="status-pill">Saved</span></div>`
+                : "";
             })
             .join("")}
         </div>
+        ${savedSkills.length > 4 ? `<p class="learner-dashboard__more">Plus ${savedSkills.length - 4} more saved skills.</p>` : ""}
       `;
     } else {
-      savedList.innerHTML = '<p>No saved skills yet. Browse and save your first topic.</p>';
+      savedList.innerHTML = '<p class="learner-dashboard__empty">Your saved skills will appear here.</p>';
     }
   }
 
   if (completedList) {
-    const progressMap = getSkillProgressMap();
-    const completedLessons = Object.values(progressMap).flatMap((entry) => entry.completedLessons || []);
-
     if (completedLessons.length) {
       completedList.innerHTML = `
         <div class="lesson-list">
-          ${completedLessons.map((lesson) => `<div class="lesson-item"><span>${lesson}</span><span class="status-pill">Done</span></div>`).join("")}
+          ${completedLessons.slice(-4).reverse().map((lesson) => `
+            <a class="learner-dashboard__completed-item" href="skill.html?skill=${encodeURIComponent(lesson.skillId)}">
+              <span><strong>${escapeHTML(lesson.title)}</strong><small>${escapeHTML(lesson.skillTitle)}</small></span>
+              <span class="status-pill">Done</span>
+            </a>
+          `).join("")}
         </div>
       `;
     } else {
-      completedList.innerHTML = '<p>Complete your first lesson to build momentum.</p>';
+      completedList.innerHTML = '<p class="learner-dashboard__empty">Finish a lesson and your progress will show up here.</p>';
     }
   }
 
   if (progressOverview) {
-    const savedSkills = getSavedSkills();
-    const progressMap = getSkillProgressMap();
     const trackedSkillIds = new Set([...savedSkills, ...Object.keys(progressMap)]);
     const lessonCounts = [...trackedSkillIds].map((skillId) => {
       const skill = getSkillById(skillId);
@@ -5712,49 +5756,54 @@ function renderDashboard() {
     const percent = totalLessons ? Math.round((completedLessons / totalLessons) * 100) : 0;
 
     progressOverview.innerHTML = `
-      <div class="stat-list">
-        <div class="stat-item"><strong>${trackedSkillIds.size}</strong> skills tracked</div>
-        <div class="stat-item"><strong>${completedLessons} / ${totalLessons}</strong> lessons completed</div>
-        <div class="stat-item"><strong>${percent}%</strong> progress</div>
+      <div class="learner-dashboard__progress-summary">
+        <strong>${percent}%</strong>
+        <span>overall completion</span>
       </div>
-      <div class="progress-bar"><span style="width:${percent}%"></span></div>
+      <div class="learner-dashboard__progress-track" role="progressbar" aria-label="Overall course completion"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
+        <span style="width:${percent}%"></span>
+      </div>
+      <div class="learner-dashboard__progress-meta">
+        <span>${completedLessons.toLocaleString()} of ${totalLessons.toLocaleString()} lessons</span>
+        <span>${trackedSkillIds.size.toLocaleString()} skills tracked</span>
+      </div>
     `;
   }
 
   if (recentList) {
     const recent = getRecentlyViewed();
-    if (recent.length) {
-      const savedSkills = new Set(getSavedSkills());
+    const recentSkills = recent.map((skillId) => getSkillById(skillId)).filter(Boolean);
+    if (recentSkills.length) {
+      const savedSkillIds = new Set(savedSkills);
       recentList.innerHTML = `
         <div class="rec-list">
-          ${recent
-            .map((skillId) => {
-              const skill = getSkillById(skillId);
-              if (!skill) return "";
+          ${recentSkills.slice(0, 3)
+            .map((skill) => {
               const actionLabel = getSkillBrowseActionLabel(
-                getSkillProgress(skillId),
-                getSkillProgressPercent(skillId)
+                getSkillProgress(skill.id),
+                getSkillProgressPercent(skill.id)
               );
-              const status = actionLabel === "Start learning" && savedSkills.has(skillId)
+              const status = actionLabel === "Start learning" && savedSkillIds.has(skill.id)
                 ? "Saved"
                 : actionLabel === "Start learning"
                   ? "Explore"
                   : actionLabel;
-              return `<div class="rec-item"><a href="${getSkillLearningHref(skill)}">${escapeHTML(skill.title)}</a><span class="status-pill">${status}</span></div>`;
+              return `<div class="rec-item"><a href="${escapeHTML(getSkillLearningHref(skill))}">${escapeHTML(skill.title)}</a><span class="status-pill">${escapeHTML(status)}</span></div>`;
             })
             .join("")}
         </div>
       `;
     } else {
-      recentList.innerHTML = '<p>Open a skill to see it appear here.</p>';
+      recentList.innerHTML = '<p class="learner-dashboard__empty">Open a course to find it here next time.</p>';
     }
   }
 
   const recEl = document.getElementById('dashboard-recommendations');
   if (recEl) {
     recEl.innerHTML = recommendations.length
-      ? `<div class="rec-list">${recommendations.map((s) => `<div class="rec-item"><a href="skill.html?skill=${s.id}">${s.title}</a>${getSkillProgressPercent(s.id) === 100 ? ' ✅' : ''}</div>`).join('')}</div>`
-      : '<p>No recommendations yet.</p>';
+      ? `<div class="rec-list">${recommendations.slice(0, 4).map((skill) => `<div class="rec-item"><a href="skill.html?skill=${encodeURIComponent(skill.id)}">${escapeHTML(skill.title)}</a></div>`).join("")}</div>`
+      : '<p class="learner-dashboard__empty">Explore a few skills to get recommendations picked for you.</p>';
   }
 }
 
@@ -6626,7 +6675,8 @@ async function initializeAccessRequestPage() {
 async function handleAccessRequestSubmit(event) {
   event.preventDefault();
   const form = event.target;
-  const status = document.getElementById("access-request-status");
+  const status = form.querySelector("[data-access-request-status]")
+    || document.getElementById("access-request-status");
   const submit = form.querySelector('button[type="submit"]');
   if (submit) submit.disabled = true;
   try {
@@ -6656,7 +6706,10 @@ async function handleAccessRequestSubmit(event) {
     if (result.delivery === "email" && result.sent === true) {
       const message = "The request service is unavailable, so we emailed your name and email to the Skillex owner for manual review. This does not create an account or a status link.";
       clearFormDraft(form);
-      if (status) status.textContent = message;
+      if (status) {
+        status.className = "form-status is-success";
+        status.textContent = message;
+      }
       showToast(message, "success", 9000);
       return;
     }
@@ -6665,11 +6718,26 @@ async function handleAccessRequestSubmit(event) {
     clearFormDraft(form);
     navigateTo(`signup.html#request=${encodeURIComponent(token)}`);
   } catch (error) {
-    const message = error.code === "ACCESS_REQUEST_DELIVERY_UNAVAILABLE"
-      ? "The request service and its email fallback are unavailable. Your request was not sent; please try again later."
-      : getUserFacingError(error, "Unable to send your access request. Please try again.");
-    if (status) status.textContent = message;
-    showToast(message, "error", 7000);
+    const deliveryUnavailable = error.code === "ACCESS_REQUEST_DELIVERY_UNAVAILABLE";
+    const message = deliveryUnavailable
+      ? "Neither the request service nor its automatic email fallback is available. Nothing was sent; your details remain in the form."
+      : getUserFacingError(error, "We couldn't send your access request. Please try again.");
+    if (status) {
+      status.className = "form-status is-error";
+      if (deliveryUnavailable) {
+        const formData = new FormData(form);
+        const name = formData.get("name")?.toString().trim() || "";
+        const email = formData.get("email")?.toString().trim() || "";
+        const manualRequest = document.createElement("a");
+        manualRequest.href = `mailto:aliyujaxuli@gmail.com?subject=${encodeURIComponent("Skillex invitation request")}&body=${encodeURIComponent(`Name: ${name}\nEmail: ${email}\n\nI would like to request access to Skillex.`)}`;
+        manualRequest.textContent = "Email the request manually";
+        status.replaceChildren(document.createTextNode(`${message} `), manualRequest);
+      } else {
+        status.textContent = message;
+      }
+    }
+    console.error("Skillex access request was not submitted:", error);
+    showToast(deliveryUnavailable ? "Your request wasn't sent. Your details remain in the form." : message, "error", 7000);
   } finally {
     if (submit) submit.disabled = false;
   }
@@ -6729,6 +6797,7 @@ function attachAuthForms() {
   const resetPasswordForm = document.getElementById("reset-password-form");
   const completeInvitationForm = document.getElementById("complete-invitation-form");
   const accessRequestForm = document.getElementById("access-request-form");
+  const homeAccessRequestForm = document.getElementById("home-access-request-form");
   const profileForm = document.getElementById("profile-form");
   const settingsForm = document.getElementById("settings-form");
   const passwordChangeForm = document.getElementById("password-change-form");
@@ -6745,6 +6814,7 @@ function attachAuthForms() {
   resetPasswordForm?.addEventListener("submit", handleResetPasswordSubmit);
   completeInvitationForm?.addEventListener("submit", handleInvitationCompleteSubmit);
   accessRequestForm?.addEventListener("submit", handleAccessRequestSubmit);
+  homeAccessRequestForm?.addEventListener("submit", handleAccessRequestSubmit);
   profileForm?.addEventListener("submit", handleProfileSubmit);
   passwordChangeForm?.addEventListener("submit", handleSettingsPasswordSubmit);
   document.getElementById("settings-reset-password")?.addEventListener("click", handleSettingsPasswordReset);
@@ -6973,7 +7043,10 @@ function attachContactForm() {
     event.preventDefault();
     const submit = contactForm.querySelector('button[type="submit"]');
     if (submit) submit.disabled = true;
-    if (formStatus) formStatus.textContent = "Sending your message…";
+    if (formStatus) {
+      formStatus.className = "form-status";
+      formStatus.textContent = "Sending your message…";
+    }
     try {
       const values = new FormData(contactForm);
       const response = await fetch("/.netlify/functions/contact", {
@@ -6995,11 +7068,16 @@ function attachContactForm() {
       }
       if (!response.ok) throw new Error(result.error || "We couldn't send your message. Please try again.");
       contactForm.reset();
-      if (formStatus) formStatus.textContent = "Your message was sent to Skillex. We’ll reply to the email address you provided.";
+      if (formStatus) {
+        formStatus.className = "form-status is-success";
+        formStatus.textContent = "Your message was sent. We’ll reply to the email address you provided.";
+      }
       showToast("Your message was sent. We’ll reply to the email address you provided.", "success", 7000);
     } catch (error) {
-      const message = getUserFacingError(error, "Unable to send your message. Please try again.");
+      const deliveryError = getUserFacingError(error, "We couldn't send your message.");
+      const message = `${deliveryError} Your message is still in the form. You can try again or email it directly.`;
       if (formStatus) {
+        formStatus.className = "form-status is-error";
         formStatus.replaceChildren();
         const values = new FormData(contactForm);
         const name = values.get("name")?.toString().trim() || "";
@@ -7016,7 +7094,8 @@ function attachContactForm() {
         emailLink.textContent = "Email the message";
         formStatus.append(emailLink);
       }
-      showToast(message, "error");
+      console.error("Skillex contact message was not submitted:", error);
+      showToast("Message not sent. Your text is still in the form.", "error");
     } finally {
       if (submit) submit.disabled = false;
     }
@@ -7873,7 +7952,7 @@ function renderCommunities() {
   const render = () => {
     const term = search?.value.trim().toLowerCase() || "";
     const items = communityData.filter((item) => `${item.skill} ${item.focus}`.toLowerCase().includes(term));
-    container.innerHTML = items.map((community) => {
+    container.innerHTML = items.map((community, index) => {
       const members = memberEntries === null
         ? null
         : (() => {
@@ -7894,7 +7973,7 @@ function renderCommunities() {
             ? "No users yet. Start your own group by posting the first question."
             : `${members} member${members === 1 ? "" : "s"} share this skill.`;
       return `
-        <article class="skill-card">
+        <article class="skill-card" data-card-tone="${getCatalogueCardTone(index)}">
           <div class="skill-card__top"><h3>${escapeHTML(community.skill)} Community</h3></div>
           <p>${escapeHTML(community.focus)}</p>
           <p class="community-members" aria-live="polite">${memberMessage}</p>
@@ -8148,9 +8227,12 @@ async function loadPublishedContent() {
     window.__SKILLEX_FEATURED_SKILL_ID = typeof settings.featured_skill_id === "string"
       ? settings.featured_skill_id
       : "html-css";
-    window.__SKILLEX_EXPLORE_SKILLS_LABEL = typeof settings.explore_skills_label === "string"
-      ? settings.explore_skills_label
-      : "Explore skills";
+    const configuredExploreLabel = typeof settings.explore_skills_label === "string"
+      ? settings.explore_skills_label.trim()
+      : "";
+    window.__SKILLEX_EXPLORE_SKILLS_LABEL = configuredExploreLabel && configuredExploreLabel !== "Explore skills"
+      ? configuredExploreLabel
+      : "Explore course";
     if (getCurrentPageKey() === "index") renderHomePage(false);
   } else {
     console.error("Could not load published Skillex settings:", settingsResult.reason);
@@ -8258,6 +8340,70 @@ function renderHomePage(isLoading = false) {
   const card = document.getElementById("home-hero-card");
   const featured = document.getElementById("home-featured-skills");
   const popular = document.getElementById("home-popular");
+  const homeTrackDefinitions = [
+    { id: "ai-automation", category: "AI & Tech", description: "Build reliable workflows that take repetitive work off your hands." },
+    { id: "ai-prompt-engineering", category: "AI & Tech", description: "Write prompts that produce clearer, more useful results." },
+    { id: "communication-skills", category: "Business", description: "Practice clearer conversations, writing, and collaboration." },
+    { id: "entrepreneurship", category: "Business", description: "Test a useful idea, understand customers, and plan your next steps." },
+    { id: "graphic-design", category: "Design", description: "Use color, type, and layout to make ideas easy to understand." },
+    { id: "html-css", category: "Code", description: "Build responsive pages with semantic HTML and thoughtful CSS." }
+  ];
+  const findHomeCourse = (id) => skillCatalog.find((skill) => skill.id === id);
+  const homeTracks = homeTrackDefinitions
+    .map((definition) => ({ ...definition, course: findHomeCourse(definition.id) }))
+    .filter((track) => track.course);
+  const courses = homeTracks.map((track) => track.course);
+  const getLessonCount = (course) => {
+    if (Array.isArray(course.lessonDetails) && course.lessonDetails.length) return course.lessonDetails.length;
+    if (Array.isArray(course.lessons) && course.lessons.length) return course.lessons.length;
+    return Array.isArray(course.modules) ? course.modules.length : 0;
+  };
+  const renderHomeSkillCards = () => homeTracks
+    .filter((track) => track.course.id !== "html-css")
+    .map((track) => {
+      const { course } = track;
+      const isFeaturedTrack = course.id === "ai-automation";
+      const lessonCount = getLessonCount(course);
+      const modules = Array.isArray(course.modules) && course.modules.length
+        ? course.modules
+        : (course.lessonDetails || []).map((lesson) => typeof lesson === "string" ? lesson : lesson.title);
+      return `
+        <article class="skill-card ${isFeaturedTrack ? "skill-card--featured" : ""}">
+          <div class="skill-card__main">
+            <span class="home-skill-category">${escapeHTML(track.category)}</span>
+            <h3>${escapeHTML(course.title)}</h3>
+            <p>${escapeHTML(track.description)}</p>
+            <p class="home-skill-meta">${lessonCount ? `${lessonCount} lessons` : "Peer-led track"}</p>
+            <a class="skill-card__open" href="skill.html?skill=${encodeURIComponent(course.id)}">Explore track <span aria-hidden="true">→</span></a>
+          </div>
+          ${isFeaturedTrack ? `<ol class="home-featured-modules" aria-label="Example modules">${modules.slice(0, 3).map((module, index) =>
+            `<li><span>${index + 1}.</span>${escapeHTML(typeof module === "string" ? module : module.title || "")}</li>`
+          ).join("")}</ol>` : ""}
+        </article>`;
+    }).join("");
+  const renderPopularSkillChips = () => {
+    if (!popular || !skillCatalog.length) return;
+    const preferredPopularIds = ["ai-automation", "ai-prompt-engineering", "communication-skills"];
+    const popularSkills = preferredPopularIds
+      .map((id) => findHomeCourse(id))
+      .filter(Boolean);
+    const chips = popularSkills.length === preferredPopularIds.length ? popularSkills : skillCatalog.slice(0, 3);
+    popular.innerHTML = `<span class="hero-popular__label">Popular:</span> ${chips.map((skill) =>
+      `<button class="hero-popular__chip" type="button" data-home-search-skill="${escapeHTML(skill.id)}">${escapeHTML(skill.title)}</button>`
+    ).join("")}`;
+    if (popular.dataset.searchBound === "true") return;
+    popular.dataset.searchBound = "true";
+    popular.addEventListener("click", (event) => {
+      const chip = event.target.closest?.("[data-home-search-skill]");
+      const search = document.getElementById("home-skill-search");
+      if (!chip || !search) return;
+      const skill = findHomeCourse(chip.dataset.homeSearchSkill);
+      if (!skill) return;
+      search.value = skill.title;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      search.focus({ preventScroll: true });
+    });
+  };
 
   if (featured) {
     featured.setAttribute("aria-busy", String(isLoading));
@@ -8277,18 +8423,9 @@ function renderHomePage(isLoading = false) {
     }
     if (featured && skillCatalog.length) {
       featured.setAttribute("aria-busy", "false");
-      featured.innerHTML = skillCatalog.slice(0, 6).map((skill, index) => `
-        <article class="skill-card ${index === 0 ? "skill-card--featured" : ""}" data-card-tone="${getCatalogueCardTone(index)}">
-          <h3>${escapeHTML(skill.title)}</h3>
-          <p>${escapeHTML(skill.description || "")}</p>
-          <a class="skill-card__open" href="skill.html?skill=${encodeURIComponent(skill.id)}">Explore course <span aria-hidden="true">→</span></a>
-        </article>`).join("");
+      featured.innerHTML = renderHomeSkillCards();
     }
-    if (popular && skillCatalog.length) {
-      popular.innerHTML = `Popular: ${skillCatalog.slice(0, 3).map((skill) =>
-        `<a href="browse.html?q=${encodeURIComponent(skill.title)}">${escapeHTML(skill.title)}</a>`
-      ).join(" · ")}`;
-    }
+    renderPopularSkillChips();
     return;
   }
 
@@ -8307,21 +8444,13 @@ function renderHomePage(isLoading = false) {
     return;
   }
 
-  const courses = skillCatalog.slice(0, 6);
   if (featured) {
     featured.setAttribute("aria-busy", "false");
-    featured.innerHTML = courses.map((skill, index) => `
-      <article class="skill-card ${index === 0 ? "skill-card--featured" : ""}" data-card-tone="${getCatalogueCardTone(index)}">
-        <h3>${escapeHTML(skill.title)}</h3>
-        <p>${escapeHTML(skill.description || "")}</p>
-        <a class="skill-card__open" href="skill.html?skill=${encodeURIComponent(skill.id)}">Explore course <span aria-hidden="true">→</span></a>
-      </article>`).join("");
+    featured.innerHTML = renderHomeSkillCards();
   }
 
   if (popular) {
-    popular.innerHTML = `Popular: ${skillCatalog.slice(0, 3).map((skill) =>
-      `<a href="browse.html?q=${encodeURIComponent(skill.title)}">${escapeHTML(skill.title)}</a>`
-    ).join(" · ")}`;
+    renderPopularSkillChips();
   }
 
   if (!card) return;
@@ -8331,24 +8460,28 @@ function renderHomePage(isLoading = false) {
 
   if (!user?.id) {
     const featuredId = window.__SKILLEX_FEATURED_SKILL_ID;
-    const course = skillCatalog.find((skill) => skill.id === featuredId) || courses[0];
-    const exploreLabel = window.__SKILLEX_EXPLORE_SKILLS_LABEL || "Explore course";
+    const course = skillCatalog.find((skill) => skill.id === featuredId)
+      || findHomeCourse("ai-automation")
+      || courses[0];
+    const exploreLabel = window.__SKILLEX_EXPLORE_SKILLS_LABEL || "Explore track";
+    const lessonCount = getLessonCount(course);
     card.innerHTML = `
       <div class="hero-preview__public">
-        <p>Featured course</p>
+        <p>Featured track</p>
         <h2 id="exchange-board-title">${escapeHTML(course.title)}</h2>
         ${course.description ? `<p class="hero-preview__description">${escapeHTML(course.description)}</p>` : ""}
+        <p class="hero-preview__metadata">${lessonCount ? `<span>${lessonCount} lessons</span><span aria-hidden="true">•</span>` : ""}<span>${escapeHTML(course.time || "Self-paced")}</span><span aria-hidden="true">•</span><span>${escapeHTML(course.level || "Guided track")}</span></p>
         <a class="hero-preview__action" href="skill.html?skill=${encodeURIComponent(course.id)}">${escapeHTML(exploreLabel)} <span aria-hidden="true">→</span></a>
       </div>
-      <section class="hero-preview__exchange-gate hero-preview__exchange-gate--guest" aria-label="Member access">
+      <section class="hero-preview__exchange-gate hero-preview__exchange-gate--guest" aria-label="Sample skill swap">
         <div class="hero-preview__exchange-copy">
-          <span class="hero-preview__exchange-label">Member access</span>
-          <strong>Learn with people, not just lessons.</strong>
-          <p>Request an invitation to join skill exchanges, or log in if you already have access.</p>
-        </div>
-        <div class="hero-preview__exchange-actions">
-          <a href="signup.html">Request invitation</a>
-          <a href="login.html">Log in</a>
+          <span class="hero-preview__exchange-label">Sample skill swap</span>
+          <div class="home-swap-match">
+            <div class="home-swap-member"><span class="home-swap-avatar" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"></circle><path d="M5 21v-1a7 7 0 0 1 14 0v1"></path></svg></span><p><span>Peer offers</span><strong>UI Design</strong></p></div>
+            <span class="hero-preview__swap-arrow" aria-hidden="true">↔</span>
+            <div class="home-swap-member"><span class="home-swap-avatar" aria-hidden="true">YOU</span><p><span>You offer</span><strong>AI Automation</strong></p></div>
+          </div>
+          <a class="hero-preview__action home-swap-action" href="signup.html">Request swap</a>
         </div>
       </section>`;
     return;

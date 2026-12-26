@@ -632,9 +632,12 @@
     if (featured) featured.value = typeof state.settings.featured_skill_id === "string"
       ? state.settings.featured_skill_id
       : "";
-    if (label) label.value = typeof state.settings.explore_skills_label === "string"
-      ? state.settings.explore_skills_label
-      : "Explore skills";
+    const configuredExploreLabel = typeof state.settings.explore_skills_label === "string"
+      ? state.settings.explore_skills_label.trim()
+      : "";
+    if (label) label.value = configuredExploreLabel && configuredExploreLabel !== "Explore skills"
+      ? configuredExploreLabel
+      : "Explore course";
   }
 
   function renderCatalog(result) {

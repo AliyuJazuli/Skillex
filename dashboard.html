@@ -85,63 +85,84 @@
       </nav>
     </header>
 
-    <main class="container page-shell">
-      <section class="page-hero">
+    <main class="container page-shell learner-dashboard">
+      <section class="page-hero learner-dashboard__intro">
         <p class="eyebrow" data-cms-key="hero-eyebrow" data-cms-label="Dashboard eyebrow">Your learning hub</p>
-        <h1 data-cms-key="hero-title" data-cms-label="Dashboard heading">Welcome back to your personalised dashboard.</h1>
-        <p data-cms-key="hero-description" data-cms-label="Dashboard introduction">Track your learning streak, saved skills, and recent activity in one place.</p>
+        <h1 data-cms-key="hero-title" data-cms-label="Dashboard heading">Your learning, at a glance.</h1>
+        <p data-cms-key="hero-description" data-cms-label="Dashboard introduction">Pick up where you left off, track your progress, and choose what comes next.</p>
+      </section>
+
+      <section class="learner-dashboard__welcome" aria-label="Welcome">
+        <div id="dashboard-profile"></div>
+        <div class="dashboard-actions">
+          <a href="browse.html" class="btn" id="dashboard-primary-action">Explore skills</a>
+          <a href="swap.html" class="btn btn-secondary">Find a learning partner</a>
+          <button class="btn btn-tertiary" id="logout-btn" type="button">Sign out</button>
+        </div>
+      </section>
+
+      <section aria-label="Learning summary">
+        <div id="dashboard-stats" class="learner-dashboard__stats"></div>
       </section>
 
       <section class="dashboard-grid">
-        <article class="dashboard-card hero-panel">
-          <div id="dashboard-profile"></div>
-          <div class="dashboard-actions">
-            <a href="profile.html" class="btn">Edit profile</a>
-            <a href="settings.html" class="btn btn-secondary" data-auth="settings">Settings</a>
-            <a href="browse.html" class="btn btn-secondary">Continue learning</a>
-            <a href="swap.html" class="btn btn-secondary">Find a swap</a>
-            <button class="btn btn-secondary" id="logout-btn" type="button">Logout</button>
+        <article class="dashboard-card dashboard-card--progress wide-card" aria-labelledby="dashboard-progress-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">Your journey</p><h2 id="dashboard-progress-title">Learning progress</h2></div>
+            <a href="browse.html">All skills</a>
           </div>
-        </article>
-
-        <article class="dashboard-card">
-          <h3>Learning progress</h3>
           <div id="progress-overview"></div>
         </article>
 
-        <article class="dashboard-card">
-          <h3>Saved skills</h3>
-          <div id="saved-skills-list"></div>
-        </article>
-
-        <article class="dashboard-card">
-          <h3>Completed lessons</h3>
-          <div id="completed-lessons-list"></div>
-        </article>
-
-        <article class="dashboard-card">
-          <h3>Recently viewed</h3>
+        <article class="dashboard-card dashboard-card--continue" aria-labelledby="dashboard-recent-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">Pick it back up</p><h2 id="dashboard-recent-title">Recently viewed</h2></div>
+          </div>
           <div id="recent-skills-list"></div>
         </article>
 
-        <article class="dashboard-card">
-          <h3>New features unlocked</h3>
-          <div id="dashboard-stats"></div>
+        <article class="dashboard-card dashboard-card--saved" aria-labelledby="dashboard-saved-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">Your shortlist</p><h2 id="dashboard-saved-title">Saved skills</h2></div>
+            <a href="saved-skills.html">View all</a>
+          </div>
+          <div id="saved-skills-list"></div>
+        </article>
+
+        <article class="dashboard-card dashboard-card--recommendations" aria-labelledby="dashboard-recommendations-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">A good next step</p><h2 id="dashboard-recommendations-title">Recommended for you</h2></div>
+            <a href="browse.html">Discover</a>
+          </div>
           <div id="dashboard-recommendations"></div>
         </article>
 
-        <article class="dashboard-card wide-card">
-          <h3>Your exchanges</h3>
+        <article class="dashboard-card dashboard-card--completed" aria-labelledby="dashboard-completed-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">Wins so far</p><h2 id="dashboard-completed-title">Completed lessons</h2></div>
+          </div>
+          <div id="completed-lessons-list"></div>
+        </article>
+
+        <article class="dashboard-card dashboard-card--exchanges wide-card" aria-labelledby="dashboard-exchanges-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">Learn together</p><h2 id="dashboard-exchanges-title">Your exchanges</h2></div>
+            <a href="swap.html">Open exchanges</a>
+          </div>
           <div id="dashboard-swaps"></div>
         </article>
 
-        <article class="dashboard-card">
-          <h3>Communities & study groups</h3>
+        <article class="dashboard-card dashboard-card--community" aria-labelledby="dashboard-community-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">Meet learners</p><h2 id="dashboard-community-title">Communities</h2></div>
+          </div>
           <div id="dashboard-communities"></div>
         </article>
 
-        <article class="dashboard-card">
-          <h3>Certificates & mentor path</h3>
+        <article class="dashboard-card dashboard-card--certificates" aria-labelledby="dashboard-certificates-title">
+          <div class="learner-dashboard__card-heading">
+            <div><p class="eyebrow">What you have earned</p><h2 id="dashboard-certificates-title">Certificates</h2></div>
+          </div>
           <div id="dashboard-certificates"></div>
         </article>
       </section>

@@ -121,6 +121,18 @@ test("desktop and mobile settings links share valid section targets", () => {
   });
 });
 
+test("same-page navigation resolves and scrolls to fragment targets", () => {
+  const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  const home = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+
+  assert.match(navigation, /target\.hash && currentRoute\.pathname === target\.pathname && currentRoute\.search === target\.search/);
+  assert.match(navigation, /function scrollToRouteHash\(target\) \{\s*getRouteHashTarget\(target\)\?\.scrollIntoView\(\{ behavior: "smooth", block: "start" \}\);/);
+  assert.match(navigation, /if \(getRouteHashTarget\(target\)\) scrollToRouteHash\(target\);/);
+  assert.match(home, /<section class="section section-alt" id="how-it-works">/);
+  assert.match(styles, /\.home-page #how-it-works\s*\{\s*scroll-margin-top:\s*8rem;/);
+});
+
 test("guest settings expose preferences while account controls stay member-only", () => {
   const settings = fs.readFileSync(path.join(root, "settings.html"), "utf8");
   const app = fs.readFileSync(path.join(root, "js", "script.js"), "utf8");
@@ -134,7 +146,8 @@ test("guest settings expose preferences while account controls stay member-only"
   assert.match(settings, /id="security-settings"[^>]*data-auth="member-only" hidden/);
   assert.match(settings, /id="account-settings"[^>]*data-auth="member-only" hidden/);
   assert.match(app, /const protectedPages = \["dashboard\.html", "profile\.html", "saved-skills\.html", "messages\.html"\]/);
-  assert.equal([...navigation.matchAll(/class="quick-nav__link" data-mobile-primary href="/g)].length, 5);
+  assert.equal([...navigation.matchAll(/class="quick-nav__link" data-mobile-primary/g)].length, 5);
+  assert.equal([...navigation.matchAll(/data-mobile-menu-only data-auth="member-only" href="/g)].length, 2);
   assert.doesNotMatch(navigation, /data-mobile-primary href="settings\.html"/);
   assert.match(navigation, /href="settings\.html" data-auth="settings"/);
   assert.match(navigation, /href="messages\.html" data-auth="member-only"/);

@@ -465,3 +465,169 @@ test("skill detail switches to one column before curriculum level labels overflo
   const courseUnitStyles = styles.match(/\.course-unit \{[^}]*\}/g) || [];
   assert.ok(courseUnitStyles.every((rule) => !rule.includes("backdrop-filter: blur")));
 });
+
+test("compact navigation keeps core destinations visible and puts other pages in Menu", () => {
+  const root = path.join(__dirname, "..");
+  const navigation = fs.readFileSync(path.join(root, "js", "navigation.js"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+  const primaryMarkup = navigation.match(/<nav class="quick-nav__links" aria-label="Primary navigation">([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(primaryMarkup);
+
+  assert.match(primaryMarkup, /data-mobile-primary href="index\.html" data-desktop-label="Home"/);
+  assert.match(primaryMarkup, /data-mobile-primary href="browse\.html" data-desktop-label="Discover"/);
+  assert.doesNotMatch(primaryMarkup, /data-auth="login" href="login\.html"/);
+  assert.match(primaryMarkup, /data-mobile-primary data-auth="guest-only" data-compact-menu-only href="index\.html#how-it-works"/);
+  assert.match(primaryMarkup, /data-mobile-primary data-auth="guest-only" data-compact-menu-only href="communities\.html"/);
+  assert.match(primaryMarkup, /data-mobile-primary href="dashboard\.html" data-auth="dashboard"/);
+  assert.match(primaryMarkup, /data-mobile-menu-only data-auth="member-only" href="swap\.html"/);
+  assert.match(primaryMarkup, /data-mobile-menu-only data-auth="member-only" href="communities\.html"/);
+  assert.match(navigation, /class="quick-nav__more" type="button"/);
+  assert.doesNotMatch(navigation, /class="quick-nav__more" data-auth="member-only"/);
+  assert.match(navigation, /window\.matchMedia\("\(max-width: 900px\)"\)\.matches/);
+  assert.match(navigation, /const getNavigationDestination = \(link\) => \{\s*const href = link\.getAttribute\("href"\);\s*return href \? new URL\(href, window\.location\.href\)\.href : null;\s*\}/);
+  assert.match(navigation, /href="login\.html" data-auth="login"/);
+  assert.match(navigation, /href="signup\.html" data-auth="request-access"/);
+
+  for (const destination of [
+    "messages.html", "saved-skills.html", "profile.html", "settings.html", "contact.html",
+    "about.html", "privacy.html", "terms.html", "login.html", "signup.html"
+  ]) {
+    assert.ok(navigation.includes(`href="${destination}"`), `${destination} should be reachable in navigation`);
+  }
+  assert.match(navigation, /quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-menu-only\]\s*\{\s*display:\s*none !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\[data-compact-menu-only\]\s*\{\s*display:\s*none !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-mobile-primary\]\[hidden\](?:,|\s*\{)[\s\S]*?display:\s*none !important;/);
+  assert.match(styles, /\.site-header\.site-header--guest \.quick-nav__links:not\(\.quick-nav__menu\) \.quick-nav__link\[data-compact-menu-only\][\s\S]*?display:\s*none !important;/);
+  assert.match(styles, /\.site-header\.site-header--guest \.quick-nav__more\s*\{\s*display:\s*none !important;/);
+  assert.match(styles, /\.site-header\.site-header--guest \.quick-nav__more\s*\{\s*display:\s*inline-flex !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__links:not\(\.quick-nav__menu\)::before\s*\{[^}]*background:\s*var\(--nav-active-bg\);/);
+  assert.match(styles, /\.site-header\.site-header--guest \.quick-nav__links:not\(\.quick-nav__menu\)::before\s*\{[^}]*height:\s*var\(--active-height\) !important;[^}]*background:\s*var\(--nav-active-bg\) !important;/);
+  assert.match(styles, /\.site-header \.quick-nav__more\[hidden\],[\s\S]*?\.site-header \.quick-nav__links \.quick-nav__link\[hidden\]\s*\{\s*display:\s*none !important;/);
+  assert.match(styles, /\.site-header \.quick-nav > \.container\s*\{[^}]*justify-content:\s*flex-end;/);
+  assert.match(styles, /\.site-header \.quick-nav__more\.has-current-page:not\(\[aria-expanded="true"\]\)/);
+  assert.match(styles, /\.site-header \.quick-nav__menu \.quick-nav__link\.active,[\s\S]*?box-shadow:\s*none !important;[\s\S]*?backdrop-filter:\s*none !important;/);
+});
+
+test("learner dashboard renders a concise accurate summary and escapes profile content", () => {
+  const dashboardFunction = appSource.match(/function renderDashboard\(\) \{[\s\S]*?\n\}(?=\n\nfunction renderSavedSkillsPage)/)?.[0];
+  assert.ok(dashboardFunction, "the learner dashboard should have one renderer");
+
+  const elements = new Map([
+    "dashboard-profile", "dashboard-primary-action", "dashboard-stats", "saved-skills-list",
+    "completed-lessons-list", "progress-overview", "recent-skills-list", "dashboard-recommendations"
+  ].map((id) => [id, { innerHTML: "", href: "", textContent: "" }]));
+  const skills = new Map([
+    ["html-css", { id: "html-css", title: "HTML & CSS", lessons: ["Structure", "Layout"] }],
+    ["javascript", { id: "javascript", title: "JavaScript", lessons: ["Variables", "Functions"] }],
+    ["python", { id: "python", title: "Python", lessons: ["Values", "Loops"] }]
+  ]);
+  const progress = {
+    "html-css": { completedLessons: ["Structure"], activeLesson: "Layout" },
+    javascript: { completedLessons: ["Variables"], activeLesson: "Functions" }
+  };
+  const progressPercent = { "html-css": 50, javascript: 50, python: 0 };
+  const context = {
+    STORAGE_KEYS: { timeSpent: "time" },
+    document: { getElementById: (id) => elements.get(id) || null },
+    getCurrentUser: () => ({
+      name: "<img src=x>",
+      bio: "<script>unsafe()</script>",
+      learnGoals: "Design",
+      teachGoals: ""
+    }),
+    readStorage: () => ({ morning: 3600, evening: 1800 }),
+    getLearningStreak: () => 5,
+    computeRecommendations: () => [skills.get("python")],
+    getSkillProgressMap: () => progress,
+    getSkillById: (id) => skills.get(id),
+    getSkillProgress: (id) => progress[id] || { completedLessons: [] },
+    getSkillProgressPercent: (id) => progressPercent[id] || 0,
+    getSavedSkills: () => ["python"],
+    getRecentlyViewed: () => ["javascript", "html-css"],
+    getSkillLearningHref: (skill) => `skill.html?skill=${skill.id}`,
+    getSkillBrowseActionLabel: () => "Continue learning",
+    escapeHTML: (value) => String(value).replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    })[character])
+  };
+  vm.runInNewContext(`${dashboardFunction}\nthis.renderDashboard = renderDashboard;`, context);
+  context.renderDashboard();
+
+  const metrics = elements.get("dashboard-stats").innerHTML;
+  assert.match(metrics, /2<\/strong>\s*<span>Lessons completed/);
+  assert.match(metrics, /2<\/strong>\s*<span>Skills in progress/);
+  assert.match(metrics, /1h 30m<\/strong>\s*<span>Learning time/);
+  assert.match(metrics, /5 days<\/strong>\s*<span>Current streak/);
+  assert.doesNotMatch(metrics, /recommendations|exchanges/);
+  assert.match(elements.get("dashboard-profile").innerHTML, /Welcome back, &lt;img/);
+  assert.match(elements.get("dashboard-profile").innerHTML, /&lt;script&gt;unsafe\(\)&lt;\/script&gt;/);
+  assert.equal(elements.get("dashboard-primary-action").href, "skill.html?skill=javascript");
+  assert.match(elements.get("progress-overview").innerHTML, /aria-valuenow="33"/);
+  assert.match(elements.get("completed-lessons-list").innerHTML, /skill\.html\?skill=javascript/);
+});
+
+test("login and invitation cards have a responsive two-column desktop design", () => {
+  const root = path.join(__dirname, "..");
+  const login = fs.readFileSync(path.join(root, "login.html"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+
+  assert.match(login, /class="auth-login-card__intro"[\s\S]*?Welcome back\./);
+  assert.match(login, /class="auth-invitation-card__benefits"/);
+  assert.match(login, /class="auth-invitation-card__actions"[\s\S]*?Request an invitation/);
+  assert.match(login, /href="signup\.html#new-request">Already applied\? Check your request/);
+  assert.match(styles, /\.auth-shell--login\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1\.12fr\)\s+minmax\(300px, \.88fr\);/);
+  assert.match(styles, /\.auth-shell--login\s*\{[^}]*grid-auto-rows:\s*max-content;[^}]*min-height:\s*0;/);
+  assert.match(styles, /main\.auth-shell--login\s*\{\s*min-height:\s*0;/);
+  assert.match(styles, /\.auth-invitation-card\s*\{[^}]*align-self:\s*start;[^}]*justify-content:\s*flex-start;/);
+  assert.match(styles, /@media \(max-width: 860px\)\s*\{[\s\S]*?\.auth-shell--login\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);/);
+  assert.match(styles, /@media \(max-width: 860px\)\s*\{[\s\S]*?\.auth-invitation-card\s*\{[^}]*justify-content:\s*flex-start;/);
+  assert.match(styles, /@media \(min-width: 767\.5px\) and \(max-width: 768\.99px\)[\s\S]*?display:\s*grid !important;[\s\S]*?grid-area:\s*brand;[\s\S]*?display:\s*flex !important;/);
+  assert.match(styles, /\.backend-status\s*\{[^}]*position:\s*fixed;[^}]*z-index:\s*3000;/);
+});
+
+test("tablet hero, home feature cards, browse panels, and communities keep responsive color and alignment", () => {
+  const root = path.join(__dirname, "..");
+  const styles = fs.readFileSync(path.join(root, "css", "style.css"), "utf8");
+  const communityRenderer = appSource.match(/function renderCommunities\(\) \{[\s\S]*?\n\}(?=\n\nfunction attachDiscussionForm)/)?.[0];
+  assert.ok(communityRenderer, "communities should keep a dedicated renderer");
+
+  assert.match(styles, /@media \(max-width: 900px\)\s*\{[\s\S]*?grid-template-areas: "brand navigation actions";[\s\S]*?\.quick-nav__links:not\(\.quick-nav__menu\)[\s\S]*?justify-content:\s*flex-end;/);
+  assert.match(styles, /@media \(min-width: 901px\)\s*\{[\s\S]*?\.home-page \.hero-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1\.05fr\) minmax\(360px, \.95fr\) !important;/);
+  assert.match(styles, /@media \(max-width: 900px\)\s*\{[\s\S]*?\.home-page \.hero-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) !important;[\s\S]*?\.hero-card--exchange\s*\{[^}]*grid-column:\s*1 \/ -1 !important;/);
+  assert.match(styles, /\.home-page \.home-skill-grid \.skill-card--featured,\s*\.home-page \.home-skill-grid \.skill-card--featured:hover\s*\{[^}]*grid-column:\s*span 2;[^}]*background:\s*var\(--home-feature\);/);
+  assert.match(styles, /\.learning-panel\s*\{\s*align-items:\s*stretch;/);
+  assert.match(styles, /@media \(max-width: 620px\)\s*\{[\s\S]*?\.learning-panel\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\);/);
+  assert.match(styles, /#community-list \.skill-card\[data-card-tone="lime"\]/);
+  assert.match(styles, /#community-list \.skill-card\[data-card-tone="mint"\]/);
+  assert.match(styles, /#community-list \.skill-card\[data-card-tone="lilac"\]/);
+
+  const cards = [];
+  const container = {
+    innerHTML: "",
+    addEventListener() {}
+  };
+  const search = {
+    value: "",
+    addEventListener() {}
+  };
+  const context = {
+    document: {
+      getElementById: (id) => id === "community-list" ? container
+        : id === "community-search" ? search
+          : null,
+      querySelector: () => null
+    },
+    getCurrentUser: () => null,
+    communityData: ["A", "B", "C", "D"].map((skill) => ({ id: skill, skill, focus: `${skill} practice` })),
+    getCatalogueCardTone: (index) => ["lime", "mint", "lilac"][index % 3],
+    escapeHTML: (value) => String(value).replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    })[character]),
+    findSkillId: () => ""
+  };
+  vm.runInNewContext(`${communityRenderer}\nthis.renderCommunities = renderCommunities;`, context);
+  context.renderCommunities();
+  for (const match of container.innerHTML.matchAll(/data-card-tone="([^"]+)"/g)) cards.push(match[1]);
+  assert.deepEqual(cards, ["lime", "mint", "lilac", "lime"]);
+});

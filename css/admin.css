@@ -674,14 +674,14 @@
 }
 
 .admin-page.dark {
-  --admin-bg: #0d1713;
-  --admin-surface: #14231c;
-  --admin-surface-soft: #1a2d24;
-  --admin-border: rgba(222, 242, 228, .11);
-  --admin-text: #f2f7f2;
-  --admin-muted: #aebdb4;
-  --admin-track: #223a2e;
-  --admin-shadow: 0 24px 70px rgba(0, 0, 0, .38);
+  --admin-bg: #0D110F;
+  --admin-surface: #161E1A;
+  --admin-surface-soft: #1F2B25;
+  --admin-border: #26352E;
+  --admin-text: #F5F5F0;
+  --admin-muted: #A3ABA6;
+  --admin-track: #26352E;
+  --admin-shadow: 0 20px 50px rgba(0, 0, 0, .34);
   background: var(--admin-bg);
   color: var(--admin-text);
 }
@@ -752,15 +752,15 @@
 }
 
 .dark .admin-text-button {
-  color: #77d0a0;
+  color: #4ADE80;
 }
 
 .dark .admin-ring {
-  --ring-color: #77d0a0;
+  --ring-color: #229668;
 }
 
 .dark .admin-ring--green {
-  --ring-color: #a9e9c6;
+  --ring-color: #4ADE80;
 }
 
 .dark .admin-ring--violet {
@@ -769,8 +769,8 @@
 
 .dark .admin-callout {
   border-color: var(--admin-border);
-  background: #1a2d24;
-  color: #a9e9c6;
+  background: #1F2B25;
+  color: #4ADE80;
 }
 
 .dark .admin-callout--warning {
