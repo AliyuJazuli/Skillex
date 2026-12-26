@@ -4509,6 +4509,13 @@ async function handleAccessRequestSubmit(event) {
         requestToken: token
       }
     });
+    if (result.delivery === "email" && result.sent === true) {
+      const message = "The request service is unavailable, so we emailed your name and email to the Skillex owner for manual review. This does not create an account or a status link.";
+      clearFormDraft(form);
+      if (status) status.textContent = message;
+      showToast(message, "success", 9000);
+      return;
+    }
     const saved = { ...request, name: result.name || request.name, email: result.email || request.email, status: result.status, createdAt: result.createdAt };
     saveStoredAccessRequest(saved);
     clearFormDraft(form);

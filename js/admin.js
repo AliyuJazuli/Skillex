@@ -393,12 +393,16 @@
       identity.append(element("h3", "", member.name || "Skillex member"));
       identity.append(element("p", "admin-record__meta", member.email));
       heading.append(identity);
-      heading.append(element("span", `admin-status ${member.bannedUntil ? "admin-status--declined" : "admin-status--completed"}`,
-        member.bannedUntil ? "Suspended" : "Active"));
+      const memberStatus = member.bannedUntil
+        ? ["admin-status--declined", "Suspended"]
+        : member.emailConfirmed
+          ? ["admin-status--completed", "Active"]
+          : ["admin-status--invited", "Invitation pending"];
+      heading.append(element("span", `admin-status ${memberStatus[0]}`, memberStatus[1]));
       card.append(heading);
       if (member.bio) card.append(element("p", "admin-record__body", member.bio));
       const joined = member.createdAt ? new Date(member.createdAt).toLocaleDateString() : "Date unavailable";
-      card.append(element("p", "admin-record__meta", `Joined ${joined}${member.emailConfirmed ? "" : " · Email not confirmed"}`));
+      card.append(element("p", "admin-record__meta", `Created ${joined}`));
       card.append(actionButton("set-member-access", member.id, member.bannedUntil ? "Restore access" : "Suspend member"));
       return card;
     }) : [element("p", "admin-empty-state", search ? "No members match that search." : "No members found.")]));

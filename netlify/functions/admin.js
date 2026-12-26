@@ -151,7 +151,7 @@ async function countRows(config, table, column, filters = {}) {
 
 async function listMembers(config, event) {
   const page = Math.max(1, Number.parseInt(event.queryStringParameters?.page || "1", 10) || 1);
-  const perPage = 50;
+  const perPage = 100;
   const userResult = await authAdminRequest(config, `/auth/v1/admin/users?page=${page}&per_page=${perPage}`);
   const users = Array.isArray(userResult?.users) ? userResult.users : [];
   if (!users.length) return { members: [], page, hasMore: false };
@@ -166,10 +166,13 @@ async function listMembers(config, event) {
   return {
     members: users.map((user) => {
       const profile = profilesById.get(user.id);
+      const metadata = user.user_metadata && typeof user.user_metadata === "object" ? user.user_metadata : {};
+      const metadataName = [metadata.display_name, metadata.full_name, metadata.name]
+        .find((value) => typeof value === "string" && value.trim());
       return {
         id: user.id,
         email: user.email || "",
-        name: profile?.display_name || user.user_metadata?.display_name || "",
+        name: profile?.display_name || metadataName || user.email?.split("@")[0] || "Skillex member",
         bio: profile?.bio || "",
         createdAt: user.created_at || null,
         emailConfirmed: Boolean(user.email_confirmed_at || user.confirmed_at),
@@ -512,6 +515,11 @@ exports.handler = async (event) => {
     return await handlePost(event, config, user);
   } catch (error) {
     console.error("Owner dashboard function failed:", error);
+    if (error.message === "The owner dashboard is missing required server environment variables.") {
+      return response(503, {
+        error: "The owner dashboard is not configured. Verify its Supabase URL, publishable key, service-role key, owner email, and public site URL in Netlify."
+      });
+    }
     return response(503, { error: "The owner dashboard is temporarily unavailable. Try again shortly." });
   }
 };

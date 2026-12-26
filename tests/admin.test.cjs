@@ -117,6 +117,78 @@ test("owner dashboard rejects anonymous and non-owner users before reading priva
   });
 });
 
+test("owner dashboard identifies missing Netlify configuration", async () => {
+  await withEnvironment({
+    SUPABASE_URL: "",
+    SUPABASE_SERVICE_ROLE_KEY: "",
+    SUPABASE_PUBLISHABLE_KEY: "",
+    ADMIN_EMAIL: "",
+    PUBLIC_SITE_URL: ""
+  }, async () => {
+    const result = await adminFunction.handler({ httpMethod: "GET", headers: {} });
+    assert.equal(result.statusCode, 503);
+    assert.match(JSON.parse(result.body).error, /not configured/i);
+    assert.match(JSON.parse(result.body).error, /service-role key/i);
+  });
+});
+
+test("owner member list includes invited Auth users without profiles", async () => {
+  await withEnvironment({
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
+    SUPABASE_PUBLISHABLE_KEY: "publishable-test",
+    ADMIN_EMAIL: "owner@example.com",
+    PUBLIC_SITE_URL: "https://skillex.example"
+  }, async () => {
+    const previousFetch = global.fetch;
+    const calls = [];
+    const invitedId = "33333333-3333-4333-8333-333333333333";
+    const activeId = "44444444-4444-4444-8444-444444444444";
+    global.fetch = async (url, options = {}) => {
+      const requestUrl = new URL(String(url));
+      calls.push({ requestUrl, options });
+      if (requestUrl.pathname.endsWith("/auth/v1/user")) {
+        return jsonResponse(200, {
+          id: ownerId,
+          email: "owner@example.com",
+          email_confirmed_at: "2026-01-01T00:00:00Z"
+        });
+      }
+      if (requestUrl.pathname.endsWith("/auth/v1/admin/users")) {
+        return jsonResponse(200, {
+          users: [
+            { id: invitedId, email: "invitee@example.com", created_at: "2026-12-26T09:00:00Z", user_metadata: {} },
+            { id: activeId, email: "member@example.com", email_confirmed_at: "2026-12-26T09:01:00Z", user_metadata: { full_name: "Active Member" } }
+          ]
+        });
+      }
+      if (requestUrl.pathname === "/rest/v1/profiles") {
+        return jsonResponse(200, [{ id: activeId, display_name: "Profile Name", bio: "Hello" }]);
+      }
+      throw new Error(`Unexpected request: ${requestUrl}`);
+    };
+    try {
+      const result = await adminFunction.handler({
+        httpMethod: "GET",
+        headers: { authorization: "Bearer owner-token" },
+        queryStringParameters: { resource: "members" }
+      });
+      assert.equal(result.statusCode, 200);
+      const { members, hasMore } = JSON.parse(result.body);
+      assert.equal(members.length, 2);
+      assert.equal(members[0].name, "invitee");
+      assert.equal(members[0].emailConfirmed, false);
+      assert.equal(members[1].name, "Profile Name");
+      assert.equal(members[1].emailConfirmed, true);
+      assert.equal(hasMore, false);
+      assert.equal(calls.find(({ requestUrl }) => requestUrl.pathname.endsWith("/auth/v1/admin/users"))
+        .requestUrl.searchParams.get("per_page"), "100");
+    } finally {
+      global.fetch = previousFetch;
+    }
+  });
+});
+
 test("owner overview reports exact request, community, and publishing counts", async () => {
   await withEnvironment({
     SUPABASE_URL: "https://example.supabase.co",
@@ -507,6 +579,81 @@ test("contact messages go only through Gmail API and never enter an admin inbox 
     } finally {
       global.fetch = previousFetch;
     }
+  });
+});
+
+test("access request falls back to a private email when Supabase is unavailable", async () => {
+  await withEnvironment({
+    SUPABASE_URL: "",
+    SUPABASE_SERVICE_ROLE_KEY: "",
+    SUPABASE_PUBLISHABLE_KEY: "",
+    GMAIL_CLIENT_ID: "client-id",
+    GMAIL_CLIENT_SECRET: "client-secret",
+    GMAIL_REFRESH_TOKEN: "refresh-token",
+    GMAIL_SENDER_EMAIL: "sender@example.com"
+  }, async () => {
+    const previousFetch = global.fetch;
+    const calls = [];
+    global.fetch = async (url, options = {}) => {
+      calls.push({ url: String(url), options });
+      if (String(url).includes("oauth2.googleapis.com/token")) return jsonResponse(200, { access_token: "access-token" });
+      if (String(url).includes("gmail.googleapis.com/gmail/v1/users/me/messages/send")) return jsonResponse(200, { id: "message-id" });
+      throw new Error(`Unexpected request: ${url}`);
+    };
+    try {
+      const result = await accessRequestFunction.handler({
+        httpMethod: "POST",
+        body: JSON.stringify({
+          name: "Test Applicant",
+          email: "Applicant@example.com",
+          consent: true,
+          requestToken: "a".repeat(43)
+        })
+      });
+      assert.equal(result.statusCode, 202);
+      assert.deepEqual(JSON.parse(result.body), {
+        sent: true,
+        delivery: "email"
+      });
+
+      const gmailCall = calls.find(({ url }) => url.includes("gmail.googleapis.com"));
+      const raw = JSON.parse(gmailCall.options.body).raw.replace(/-/g, "+").replace(/_/g, "/");
+      const message = Buffer.from(raw, "base64").toString("utf8");
+      const encodedBody = message.split("\r\n\r\n").at(-1);
+      const messageBody = Buffer.from(encodedBody, "base64").toString("utf8");
+      assert.match(message, /To: aliyujaxuli@gmail\.com/);
+      assert.match(message, /Reply-To: applicant@example\.com/);
+      assert.match(messageBody, /Name: Test Applicant/);
+      assert.match(messageBody, /Email: applicant@example\.com/);
+      assert.doesNotMatch(messageBody, new RegExp("a".repeat(43)));
+      assert.equal(calls.length, 2);
+    } finally {
+      global.fetch = previousFetch;
+    }
+  });
+});
+
+test("access request reports failure when both database and email fallback are unavailable", async () => {
+  await withEnvironment({
+    SUPABASE_URL: "",
+    SUPABASE_SERVICE_ROLE_KEY: "",
+    SUPABASE_PUBLISHABLE_KEY: "",
+    GMAIL_CLIENT_ID: "",
+    GMAIL_CLIENT_SECRET: "",
+    GMAIL_REFRESH_TOKEN: "",
+    GMAIL_SENDER_EMAIL: ""
+  }, async () => {
+    const result = await accessRequestFunction.handler({
+      httpMethod: "POST",
+      body: JSON.stringify({
+        name: "Test Applicant",
+        email: "applicant@example.com",
+        consent: true,
+        requestToken: "b".repeat(43)
+      })
+    });
+    assert.equal(result.statusCode, 503);
+    assert.match(JSON.parse(result.body).error, /couldn't save or email/i);
   });
 });
 

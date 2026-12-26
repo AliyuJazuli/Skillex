@@ -1,4 +1,7 @@
 const { createHash } = require("node:crypto");
+const { isEmail, sendGmailMessage } = require("./lib/gmail.js");
+
+const accessRequestFallbackEmail = "aliyujaxuli@gmail.com";
 
 class RequestValidationError extends Error {
   constructor(message, statusCode = 400) {
@@ -65,14 +68,7 @@ function validRequestToken(token) {
 }
 
 async function createRequest(body, config) {
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-  const requestToken = typeof body.requestToken === "string" ? body.requestToken : "";
-
-  if (!name || name.length > 80 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254
-    || !validRequestToken(requestToken) || body.consent !== true || body.company || body.botField) {
-    return response(400, { error: "Complete the required fields and consent before sending your request." });
-  }
+  const { name, email, requestToken } = body;
 
   const requestTokenHash = tokenHash(requestToken);
   await supabaseRequest(config, "/rest/v1/access_requests?on_conflict=request_token_hash", {
@@ -99,6 +95,35 @@ async function createRequest(body, config) {
     email: request.email,
     status: request.status,
     createdAt: request.created_at
+  });
+}
+
+function validateCreateRequest(body) {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const requestToken = typeof body.requestToken === "string" ? body.requestToken : "";
+  if (!name || name.length > 80 || !isEmail(email) || !validRequestToken(requestToken)
+    || body.consent !== true || body.company || body.botField) {
+    throw new RequestValidationError("Complete the required fields and consent before sending your request.");
+  }
+  return { name, email, requestToken };
+}
+
+async function sendAccessRequestFallback({ name, email }) {
+  const senderEmail = process.env.GMAIL_SENDER_EMAIL?.trim();
+  await sendGmailMessage({
+    senderEmail,
+    recipientEmail: accessRequestFallbackEmail,
+    replyTo: email,
+    subject: "New Skillex access request",
+    text: [
+      "A new Skillex access request needs manual review.",
+      "",
+      `Name: ${name}`,
+      `Email: ${email}`,
+      "",
+      "The automated access-request service could not save this request."
+    ].join("\r\n")
   });
 }
 
@@ -199,12 +224,28 @@ exports.handler = async (event) => {
   }
 
   try {
-    const config = getSupabaseConfig();
-    if (event.httpMethod === "GET") return await readStatus(event, config);
+    if (event.httpMethod === "GET") return await readStatus(event, getSupabaseConfig());
     const body = parseBody(event);
-    if (body.action === "complete") return await markInvitationComplete(event, body, config);
-    if (body.action === "update-email") return await updateRequestEmail(body, config);
-    return await createRequest(body, config);
+    if (body.action === "complete") {
+      return await markInvitationComplete(event, body, getSupabaseConfig());
+    }
+    if (body.action === "update-email") {
+      return await updateRequestEmail(body, getSupabaseConfig());
+    }
+
+    const request = validateCreateRequest(body);
+    try {
+      return await createRequest(request, getSupabaseConfig());
+    } catch (error) {
+      console.error("Access request could not be saved; attempting email fallback:", error);
+      try {
+        await sendAccessRequestFallback(request);
+        return response(202, { sent: true, delivery: "email" });
+      } catch (emailError) {
+        console.error("Access request email fallback failed:", emailError);
+        return response(503, { error: "We couldn't save or email your access request. Please try again later." });
+      }
+    }
   } catch (error) {
     if (error instanceof RequestValidationError) return response(error.statusCode, { error: error.message });
     console.error("Access request function failed:", error);
